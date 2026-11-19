@@ -1,0 +1,13 @@
+[package]
+name = "osint-console"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+
+[dependencies]
+osint-core = { path = "../core" }
+
+anyhow = { workspace = true }
+google_maps = { workspace = true }
+tokio = { workspace = true }
+uom = { workspace = true }

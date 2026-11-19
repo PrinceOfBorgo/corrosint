@@ -1,0 +1,22 @@
+[package]
+name = "osint-gui"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+
+[dependencies]
+osint-core = { path = "../core" }
+
+anyhow = { workspace = true }
+google_maps = { workspace = true }
+tokio = { workspace = true }
+uom = { workspace = true, features = ["serde"] }
+
+egui = { version = "0.36.2" }                                           # dependi: disable-check
+egui-probe = { version = "0.13.0", features = ["derive"] }
+eframe = { version = "0.36", features = ["serde", "persistence"] }      # dependi: disable-check
+egui_extras = { version = "0.36", features = ["all_loaders"] }          # dependi: disable-check
+syn = { version = "3.0.10", features = ["extra-traits"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { workspace = true }
+egui-snarl = { version = "0.12.0", features = ["egui-probe", "serde"] }

@@ -1,0 +1,1109 @@
+//! Generic node viewer: everything is derived from the node signatures in
+//! the [`Registry`]; only colors come from [`GuiStyle`].
+
+use {
+    crate::{
+        graph::{GuiNode, GuiSnarl, SnarlGraph, in_pin, out_pin, prune},
+        style::{GuiStyle, contrast_text},
+    },
+    egui::{
+        CollapsingHeader, Color32, CursorIcon, DragValue, Painter, Pos2, Rect, Response, RichText,
+        ScrollArea, Sense, Shape, Stroke, StrokeKind, Style, TextEdit, Ui, Vec2,
+        emath::TSTransform, epaint::PathShape, pos2, style::ScrollStyle, vec2,
+    },
+    egui_snarl::{
+        InPin, InPinId, NodeId, OutPin, OutPinId,
+        ui::{AnyPins, PinPlacement, PinWireInfo, SnarlPin, SnarlStyle, SnarlViewer},
+    },
+    osint_core::graph::{
+        Cardinality, ItemType, NodeEvent, NodeType, ParamMap, ParamSpec, ParamValue, PortType,
+        Registry, TypeChecker, TypeInfo, compatible_input, compatible_output,
+    },
+    std::{collections::HashMap, ops::RangeInclusive, sync::Arc},
+};
+
+const PIN_ROW_HEIGHT: f32 = 16.0;
+const BODY_MAX_WIDTH: f32 = 280.0;
+const PREVIEW_MAX_HEIGHT: f32 = 160.0;
+const MIN_RESULTS_HEIGHT: f32 = 24.0;
+const GRIP_SIZE: f32 = 10.0;
+const MIN_NODE_SIZE: Vec2 = vec2(80.0, GRIP_SIZE);
+
+/// Pin with a small arrow: a circle for single values, a square for lists.
+/// Filled when connected.
+pub struct OsintPin {
+    is_input: bool,
+    filled: bool,
+    many: bool,
+    fill: Color32,
+}
+
+impl SnarlPin for OsintPin {
+    fn draw(
+        self,
+        snarl_style: &SnarlStyle,
+        _style: &Style,
+        rect: Rect,
+        painter: &Painter,
+    ) -> PinWireInfo {
+        const A: Vec2 = vec2(0.64, 0.07);
+        const B: Vec2 = vec2(0.64, -0.07);
+        const C: Vec2 = vec2(0.72, 0.0);
+
+        let stroke = Stroke::new(1.5, self.fill);
+        let (r, g, b, _) = self.fill.to_tuple();
+        let translucent = Color32::from_rgba_unmultiplied(r, g, b, 64);
+
+        let size = rect.size();
+        let mut pos = rect.min;
+        pos.y += 0.5 * size.y;
+        pos.x += if self.is_input { 0.3 } else { 0.6 } * size.x;
+
+        painter.add(Shape::Path(PathShape {
+            points: vec![pos + A * size, pos + B * size, pos + C * size],
+            closed: true,
+            fill: translucent,
+            stroke: stroke.into(),
+        }));
+
+        let radius = 0.5 * size.x;
+        if self.many {
+            let square = Rect::from_center_size(pos, Vec2::splat(2.0 * radius));
+            if self.filled {
+                painter.rect_filled(square, 2.0, translucent);
+            }
+            painter.rect_stroke(square, 2.0, stroke, StrokeKind::Middle);
+        } else {
+            if self.filled {
+                painter.add(Shape::circle_filled(pos, radius, translucent));
+            }
+            painter.add(Shape::circle_stroke(pos, radius, stroke));
+        }
+
+        PinWireInfo {
+            color: self.fill,
+            style: snarl_style.wire_style.unwrap_or_default(),
+        }
+    }
+}
+
+pub struct OsintViewer<'a> {
+    pub registry: &'a Registry,
+    pub style: &'a GuiStyle,
+    pub snarl_style: &'a SnarlStyle,
+    pub view: &'a mut ViewState,
+    /// Nodes the user asked to run during this frame.
+    pub run_requests: Vec<NodeId>,
+    /// Header fill of each node, to pick a readable text color.
+    header_fills: HashMap<NodeId, Color32>,
+}
+
+/// Changes of the graph view requested by the user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewRequest {
+    /// 100% zoom, keeping the center of the view fixed.
+    ActualSize,
+    /// 100% zoom, centered on the graph.
+    ActualSizeCentered,
+    /// Zoom and center so that the whole graph is visible.
+    Fit,
+}
+
+/// Graph view transform, kept across frames so that the displayed one can be
+/// snapped to the pixel grid (crisp text) without losing sub-pixel panning.
+pub struct ViewState {
+    /// Transform shown last frame and the exact one it was rounded from.
+    last: Option<(TSTransform, TSTransform)>,
+    /// Current zoom factor.
+    pub scale: f32,
+    pub pixels_per_point: f32,
+    /// Screen area of the graph view.
+    pub viewport: Rect,
+    /// Applied as soon as the node sizes are known.
+    pub request: Option<ViewRequest>,
+    /// Node rects of the last frame, in graph coordinates.
+    node_rects: HashMap<NodeId, Rect>,
+    /// Resize grips drawn last frame, in graph coordinates.
+    #[cfg(test)]
+    grips: HashMap<NodeId, Rect>,
+}
+
+impl Default for ViewState {
+    fn default() -> Self {
+        Self {
+            last: None,
+            scale: 1.0,
+            pixels_per_point: 1.0,
+            viewport: Rect::NOTHING,
+            request: None,
+            node_rects: HashMap::new(),
+            #[cfg(test)]
+            grips: HashMap::new(),
+        }
+    }
+}
+
+impl ViewState {
+    /// Margin around the graph when fitting it to the view, in points.
+    const FIT_MARGIN: f32 = 40.0;
+
+    /// `zoom_range` bounds the zoom of [`ViewRequest::Fit`]; `has_nodes` tells
+    /// whether requests must wait for the node sizes.
+    fn apply(
+        &mut self,
+        to_global: &mut TSTransform,
+        has_nodes: bool,
+        zoom_range: RangeInclusive<f32>,
+    ) {
+        let mut exact = *to_global;
+        if let Some((shown, last_exact)) = self.last
+            && exact.scaling == shown.scaling
+        {
+            exact.translation = last_exact.translation + (exact.translation - shown.translation);
+        }
+
+        // Rects are recorded again while the nodes are drawn this frame.
+        let rects = std::mem::take(&mut self.node_rects);
+        let graph = rects.values().fold(Rect::NOTHING, |all, rect| all.union(*rect));
+        if let Some(request) = self.request
+            && self.viewport.is_positive()
+            && (graph.is_positive() || !has_nodes)
+        {
+            self.request = None;
+            let view_center = self.viewport.center();
+            let graph_center = if graph.is_positive() {
+                graph.center()
+            } else {
+                exact.inverse() * view_center
+            };
+            let (scaling, target) = match request {
+                ViewRequest::ActualSize => (1.0, exact.inverse() * view_center),
+                ViewRequest::ActualSizeCentered => (1.0, graph_center),
+                ViewRequest::Fit if graph.is_positive() => {
+                    let graph = graph.expand(Self::FIT_MARGIN);
+                    let scaling = (self.viewport.width() / graph.width())
+                        .min(self.viewport.height() / graph.height())
+                        .clamp(*zoom_range.start(), *zoom_range.end());
+                    (scaling, graph_center)
+                }
+                ViewRequest::Fit => (1.0, graph_center),
+            };
+            exact.scaling = scaling;
+            exact.translation = view_center.to_vec2() - target.to_vec2() * scaling;
+        }
+
+        // At 100% zoom, a pixel-aligned translation renders text natively.
+        let ppp = self.pixels_per_point.max(f32::EPSILON);
+        let mut shown = exact;
+        shown.translation = (exact.translation * ppp).round() / ppp;
+
+        *to_global = shown;
+        self.last = Some((shown, exact));
+        self.scale = exact.scaling;
+    }
+}
+impl<'a> OsintViewer<'a> {
+    pub fn new(
+        registry: &'a Registry,
+        style: &'a GuiStyle,
+        snarl_style: &'a SnarlStyle,
+        view: &'a mut ViewState,
+    ) -> Self {
+        Self {
+            registry,
+            style,
+            snarl_style,
+            view,
+            run_requests: Vec::new(),
+            header_fills: HashMap::new(),
+        }
+    }
+
+    /// Horizontal space the output pin shape takes inside the node.
+    fn output_pin_clearance(&self, ui: &Ui) -> f32 {
+        let pin_size = self
+            .snarl_style
+            .pin_size
+            .unwrap_or(ui.spacing().interact_size.y * 0.6);
+        match self.snarl_style.pin_placement.unwrap_or_default() {
+            PinPlacement::Inside => pin_size,
+            PinPlacement::Edge => pin_size * 0.5,
+            PinPlacement::Outside { .. } => 0.0,
+        }
+    }
+
+    fn node_type(&self, node: &GuiNode) -> Option<&'a Arc<NodeType>> {
+        self.registry.get(&node.instance.kind)
+    }
+
+    fn pin(&self, is_input: bool, connected: bool, port: Option<PortType>, color: Color32) -> OsintPin {
+        OsintPin {
+            is_input,
+            filled: connected,
+            many: port.is_some_and(|p| p.cardinality == Cardinality::Many),
+            fill: color,
+        }
+    }
+
+    fn color_of(&self, ty: Option<&'static TypeInfo>, item: ItemType) -> Color32 {
+        match ty {
+            Some(ty) => self.style.type_color(ty.name()),
+            None => self.style.item_color(item),
+        }
+    }
+
+    /// Connects two pins if the signatures allow it, replacing the previous
+    /// wire of single-value inputs.
+    fn try_connect(&self, from: OutPinId, to: InPinId, snarl: &mut GuiSnarl) -> bool {
+        let (allowed, replace) = {
+            let graph = SnarlGraph(snarl);
+            let checker = TypeChecker::new(self.registry, &graph);
+            (
+                checker.can_connect(out_pin(from), in_pin(to)),
+                checker
+                    .input_port(in_pin(to))
+                    .is_some_and(|port| port.cardinality != Cardinality::Many),
+            )
+        };
+        if allowed {
+            if replace {
+                snarl.drop_inputs(to);
+            }
+            snarl.connect(from, to);
+            prune(self.registry, snarl);
+        }
+        allowed
+    }
+
+    fn show_status(&self, ui: &mut Ui, node: NodeId, status: &NodeEvent, height: Option<f32>) {
+        match status {
+            NodeEvent::Started => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.colored_label(self.style.running_color, "Running…");
+                });
+            }
+            NodeEvent::Failed(error) => {
+                results_area(ui, node, height, |ui| {
+                    ui.colored_label(self.style.error_color, error);
+                });
+            }
+            NodeEvent::Finished { outputs, reports } if outputs.is_empty() && reports.is_empty() => {
+                ui.colored_label(self.style.success_color, "Done");
+            }
+            NodeEvent::Finished { outputs, reports } => {
+                results_area(ui, node, height, |ui| {
+                    for (index, output) in outputs.iter().enumerate() {
+                        CollapsingHeader::new(format!("{}: {} item(s)", output.name, output.count))
+                            .id_salt((node, "output", index))
+                            .default_open(true)
+                            .show(ui, |ui| {
+                                for item in &output.items {
+                                    ui.label(item);
+                                }
+                                let hidden = output.count - output.items.len();
+                                if hidden > 0 {
+                                    ui.weak(format!("… {hidden} more"));
+                                }
+                            });
+                    }
+                    if !reports.is_empty() {
+                        CollapsingHeader::new("Report")
+                            .id_salt((node, "report"))
+                            .show(ui, |ui| {
+                                for report in reports {
+                                    ui.monospace(report);
+                                }
+                            });
+                    }
+                });
+            }
+        }
+    }
+}
+
+/// Framed, scrollable area with a scrollbar that is always visible when the
+/// content overflows. `height` is the total height to fill, `None` to fit the
+/// content up to [`PREVIEW_MAX_HEIGHT`].
+fn results_area(ui: &mut Ui, node: NodeId, height: Option<f32>, add_contents: impl FnOnce(&mut Ui)) {
+    const MARGIN: f32 = 4.0;
+    let visuals = ui.visuals();
+    let frame = egui::Frame::new()
+        .fill(visuals.extreme_bg_color)
+        .stroke(visuals.widgets.noninteractive.bg_stroke)
+        .corner_radius(4.0)
+        .inner_margin(MARGIN);
+
+    frame.show(ui, |ui| {
+        ui.spacing_mut().scroll = ScrollStyle {
+            bar_width: 8.0,
+            dormant_background_opacity: 0.6,
+            dormant_handle_opacity: 0.8,
+            active_background_opacity: 0.7,
+            active_handle_opacity: 0.9,
+            ..ScrollStyle::solid()
+        };
+        let area = ScrollArea::vertical().id_salt((node, "results"));
+        let area = match height {
+            Some(height) => {
+                let inner = (height - 2.0 * MARGIN - 2.0).max(MIN_RESULTS_HEIGHT);
+                area.max_height(inner).auto_shrink(false)
+            }
+            None => area.max_height(PREVIEW_MAX_HEIGHT).auto_shrink([false, true]),
+        };
+        area.show(ui, add_contents);
+    });
+}
+
+/// Draws the diagonal lines of a resize grip in the bottom-right corner of `rect`.
+fn paint_grip(ui: &Ui, rect: Rect, response: &Response) {
+    let stroke = ui.style().interact(response).fg_stroke;
+    let painter = ui.painter();
+    let corner = rect.right_bottom();
+    for step in 1..=3 {
+        let offset = rect.width() * step as f32 / 3.0;
+        painter.line_segment(
+            [corner - vec2(offset, 0.0), corner - vec2(0.0, offset)],
+            stroke,
+        );
+    }
+}
+
+fn param_editor(ui: &mut Ui, spec: &ParamSpec, params: &mut ParamMap) {
+    let default = spec.default.to_value();
+    let value = params
+        .entry(spec.name.to_owned())
+        .or_insert_with(|| default.clone());
+    if std::mem::discriminant(value) != std::mem::discriminant(&default) {
+        *value = default;
+    }
+    match value {
+        ParamValue::Text(text) => ui.add(
+            TextEdit::singleline(text)
+                .password(spec.secret)
+                .desired_width(160.0),
+        ),
+        ParamValue::Number(number) => ui.add(DragValue::new(number).speed(0.1)),
+        ParamValue::Integer(integer) => ui.add(DragValue::new(integer).speed(0.2)),
+        ParamValue::Bool(flag) => ui.checkbox(flag, ""),
+    };
+}
+
+impl SnarlViewer<GuiNode> for OsintViewer<'_> {
+    fn current_transform(&mut self, to_global: &mut TSTransform, snarl: &mut GuiSnarl) {
+        let min_scale = self.snarl_style.min_scale.unwrap_or(0.2);
+        let max_scale = self.snarl_style.max_scale.unwrap_or(2.0).max(min_scale);
+        let has_nodes = snarl.nodes().next().is_some();
+        self.view.apply(to_global, has_nodes, min_scale..=max_scale);
+    }
+
+    fn final_node_rect(&mut self, node: NodeId, rect: Rect, _ui: &mut Ui, _snarl: &mut GuiSnarl) {
+        self.view.node_rects.insert(node, rect);
+    }
+
+    fn title(&mut self, node: &GuiNode) -> String {
+        match self.node_type(node) {
+            Some(node_type) => node_type.info().title.to_owned(),
+            None => format!("Unknown ({})", node.instance.kind),
+        }
+    }
+
+    fn header_frame(
+        &mut self,
+        default: egui::Frame,
+        node: NodeId,
+        _inputs: &[InPin],
+        _outputs: &[OutPin],
+        snarl: &GuiSnarl,
+    ) -> egui::Frame {
+        let color = match self.node_type(&snarl[node]) {
+            Some(node_type) => self.style.category_color(node_type.info().category),
+            None => self.style.unknown_color,
+        };
+        let fill = self.style.header_fill(default.fill, color);
+        self.header_fills.insert(node, fill);
+        default.fill(fill)
+    }
+
+    fn show_header(
+        &mut self,
+        node: NodeId,
+        _inputs: &[InPin],
+        _outputs: &[OutPin],
+        ui: &mut Ui,
+        snarl: &mut GuiSnarl,
+    ) {
+        let title = self.title(&snarl[node]);
+        let known = self.node_type(&snarl[node]).is_some();
+        let text_color = self.header_fills.get(&node).copied().map(contrast_text);
+        if text_color.is_some() {
+            ui.visuals_mut().override_text_color = text_color;
+        }
+        ui.horizontal(|ui| {
+            let mut title = RichText::new(title).strong();
+            if let Some(color) = text_color {
+                title = title.color(color);
+            }
+            ui.label(title);
+            match &snarl[node].status {
+                Some(NodeEvent::Started) => {
+                    ui.spinner();
+                }
+                Some(NodeEvent::Finished { .. }) => {
+                    ui.colored_label(self.style.success_color, "✔");
+                }
+                Some(NodeEvent::Failed(error)) => {
+                    ui.colored_label(self.style.error_color, "✖")
+                        .on_hover_text(error);
+                }
+                None => {}
+            }
+            if known
+                && ui
+                    .add(egui::Button::new("▶").frame(false).small())
+                    .on_hover_text("Run this node and everything it depends on")
+                    .clicked()
+            {
+                self.run_requests.push(node);
+            }
+        });
+    }
+
+    fn inputs(&mut self, node: &GuiNode) -> usize {
+        self.node_type(node).map_or(0, |t| t.inputs().len())
+    }
+
+    fn outputs(&mut self, node: &GuiNode) -> usize {
+        self.node_type(node).map_or(0, |t| t.outputs().len())
+    }
+
+    fn show_input(
+        &mut self,
+        pin: &InPin,
+        ui: &mut Ui,
+        snarl: &mut GuiSnarl,
+    ) -> impl SnarlPin + 'static {
+        let graph = SnarlGraph(snarl);
+        let checker = TypeChecker::new(self.registry, &graph);
+        let connected = !pin.remotes.is_empty();
+        let Some(port) = checker
+            .node_type(pin.id.node)
+            .and_then(|t| t.inputs().get(pin.id.input))
+        else {
+            return self.pin(true, connected, None, self.style.unknown_color);
+        };
+
+        let ty = checker.incoming_type(in_pin(pin.id)).or_else(|| match port.ty.item {
+            ItemType::Generic => checker.generic_binding(pin.id.node),
+            _ => None,
+        });
+        let color = self.color_of(ty, port.ty.item);
+
+        ui.set_height(PIN_ROW_HEIGHT);
+        ui.label(port.name).on_hover_text(port.ty.to_string());
+        self.pin(true, connected, Some(port.ty), color)
+    }
+
+    fn show_output(
+        &mut self,
+        pin: &OutPin,
+        ui: &mut Ui,
+        snarl: &mut GuiSnarl,
+    ) -> impl SnarlPin + 'static {
+        let graph = SnarlGraph(snarl);
+        let checker = TypeChecker::new(self.registry, &graph);
+        let connected = !pin.remotes.is_empty();
+        let Some(port) = checker
+            .node_type(pin.id.node)
+            .and_then(|t| t.outputs().get(pin.id.output))
+        else {
+            return self.pin(false, connected, None, self.style.unknown_color);
+        };
+
+        let ty = checker.output_type(out_pin(pin.id)).and_then(|t| t.ty);
+        let color = self.color_of(ty, port.ty.item);
+        let type_name = match ty {
+            Some(ty) => PortType {
+                item: ItemType::Concrete(ty),
+                ..port.ty
+            }
+            .to_string(),
+            None => port.ty.to_string(),
+        };
+
+        // The pin row is right-to-left. egui-snarl 0.12 reserves the pin's
+        // space on the wrong side for outputs, so reserve it here.
+        ui.set_height(PIN_ROW_HEIGHT);
+        ui.add_space(self.output_pin_clearance(ui));
+        ui.label(port.name).on_hover_text(type_name);
+        self.pin(false, connected, Some(port.ty), color)
+    }
+
+    /// Everything below the pins goes in the footer, which spans the whole
+    /// node width. (egui-snarl 0.12 misplaces the footer when a node also has a body.)
+    fn has_body(&mut self, _node: &GuiNode) -> bool {
+        false
+    }
+
+    fn has_footer(&mut self, _node: &GuiNode) -> bool {
+        true
+    }
+
+    /// Parameters, run results and a grip that resizes the node
+    /// (double-click: fit the content).
+    fn show_footer(
+        &mut self,
+        node: NodeId,
+        _inputs: &[InPin],
+        _outputs: &[OutPin],
+        ui: &mut Ui,
+        snarl: &mut GuiSnarl,
+    ) {
+        let footer = ui.max_rect();
+        let node_type = self.node_type(&snarl[node]);
+        let gui_node = &mut snarl[node];
+        let size = gui_node.size.map(Vec2::from);
+
+        let content = ui
+            .vertical(|ui| {
+                match size {
+                    Some(size) => ui.set_width(size.x),
+                    None => ui.set_max_width(BODY_MAX_WIDTH),
+                }
+                let top = ui.cursor().top();
+
+                match node_type {
+                    None => {
+                        ui.colored_label(
+                            self.style.unknown_color,
+                            "This node type no longer exists.\nRemove it from the graph.",
+                        );
+                    }
+                    Some(node_type) if !node_type.params().is_empty() => {
+                        egui::Grid::new((node, "params"))
+                            .num_columns(2)
+                            .show(ui, |ui| {
+                                for spec in node_type.params() {
+                                    ui.label(spec.name);
+                                    param_editor(ui, spec, &mut gui_node.instance.params);
+                                    ui.end_row();
+                                }
+                            });
+                    }
+                    Some(_) => {}
+                }
+
+                if let Some(status) = &gui_node.status {
+                    // The results box is followed by item spacing, then the grip row.
+                    let spacing = ui.spacing().item_spacing.y;
+                    let height = size
+                        .map(|size| top + size.y - GRIP_SIZE - spacing - ui.cursor().top());
+                    self.show_status(ui, node, status, height);
+                }
+                match size {
+                    Some(size) => ui.add_space((top + size.y - ui.cursor().top()).max(0.0)),
+                    None => ui.add_space(GRIP_SIZE),
+                }
+                ui.min_rect()
+            })
+            .inner;
+
+        let right = footer.right().max(content.right());
+        let grip = Rect::from_min_max(
+            pos2(right - GRIP_SIZE, content.bottom() - GRIP_SIZE),
+            pos2(right, content.bottom()),
+        );
+        let response = ui
+            .interact(grip, ui.id().with((node, "resize")), Sense::click_and_drag())
+            .on_hover_cursor(CursorIcon::ResizeNwSe)
+            .on_hover_text("Drag to resize, double-click to fit the content");
+        paint_grip(ui, grip, &response);
+        #[cfg(test)]
+        self.view.grips.insert(node, grip);
+
+        if response.double_clicked() {
+            gui_node.size = None;
+        } else if response.dragged() {
+            // Size at drag start plus the total pointer movement, so the grip
+            // stays under the cursor even when the content imposes a minimum size.
+            let drag_id = response.id.with("drag");
+            let shown = vec2(right - footer.left(), content.height());
+            let (start, mut moved) = if response.drag_started() {
+                (shown, Vec2::ZERO)
+            } else {
+                ui.data(|d| d.get_temp::<(Vec2, Vec2)>(drag_id))
+                    .unwrap_or((shown, Vec2::ZERO))
+            };
+            moved += response.drag_delta();
+            ui.data_mut(|d| d.insert_temp(drag_id, (start, moved)));
+            gui_node.size = Some((start + moved).max(MIN_NODE_SIZE).into());
+        }
+    }
+
+    fn has_on_hover_popup(&mut self, node: &GuiNode) -> bool {
+        self.node_type(node).is_some()
+    }
+
+    fn show_on_hover_popup(
+        &mut self,
+        node: NodeId,
+        _inputs: &[InPin],
+        _outputs: &[OutPin],
+        ui: &mut Ui,
+        snarl: &mut GuiSnarl,
+    ) {
+        let Some(node_type) = self.node_type(&snarl[node]) else {
+            return;
+        };
+        let info = node_type.info();
+        ui.strong(info.title);
+        if !info.description.is_empty() {
+            ui.label(info.description);
+        }
+        for port in node_type.inputs() {
+            ui.label(format!("in  {}: {}", port.name, port.ty));
+        }
+        for port in node_type.outputs() {
+            ui.label(format!("out {}: {}", port.name, port.ty));
+        }
+    }
+
+    fn connect(&mut self, from: &OutPin, to: &InPin, snarl: &mut GuiSnarl) {
+        self.try_connect(from.id, to.id, snarl);
+    }
+
+    fn disconnect(&mut self, from: &OutPin, to: &InPin, snarl: &mut GuiSnarl) {
+        snarl.disconnect(from.id, to.id);
+        prune(self.registry, snarl);
+    }
+
+    fn drop_outputs(&mut self, pin: &OutPin, snarl: &mut GuiSnarl) {
+        snarl.drop_outputs(pin.id);
+        prune(self.registry, snarl);
+    }
+
+    fn drop_inputs(&mut self, pin: &InPin, snarl: &mut GuiSnarl) {
+        snarl.drop_inputs(pin.id);
+        prune(self.registry, snarl);
+    }
+
+    fn has_graph_menu(&mut self, _pos: Pos2, _snarl: &mut GuiSnarl) -> bool {
+        true
+    }
+
+    fn show_graph_menu(&mut self, pos: Pos2, ui: &mut Ui, snarl: &mut GuiSnarl) {
+        let registry = self.registry;
+        ui.label("Add node");
+        for category in registry.categories() {
+            ui.menu_button(category, |ui| {
+                for node_type in registry.iter().filter(|t| t.info().category == category) {
+                    let info = node_type.info();
+                    if ui.button(info.title).on_hover_text(info.description).clicked() {
+                        snarl.insert_node(pos, GuiNode::new(node_type));
+                        ui.close();
+                    }
+                }
+            });
+        }
+    }
+
+    fn has_dropped_wire_menu(&mut self, _src_pins: AnyPins, _snarl: &mut GuiSnarl) -> bool {
+        true
+    }
+
+    fn show_dropped_wire_menu(
+        &mut self,
+        pos: Pos2,
+        ui: &mut Ui,
+        src_pins: AnyPins,
+        snarl: &mut GuiSnarl,
+    ) {
+        let registry = self.registry;
+        ui.label("Add node");
+
+        match src_pins {
+            AnyPins::Out(pins) => {
+                let Some(&source) = pins.first() else {
+                    return;
+                };
+                let Some(output) =
+                    TypeChecker::new(registry, &SnarlGraph(snarl)).output_type(out_pin(source))
+                else {
+                    return;
+                };
+                for node_type in registry.iter() {
+                    let Some(input) = compatible_input(node_type, output) else {
+                        continue;
+                    };
+                    if ui.button(node_type.info().title).clicked() {
+                        let node = snarl.insert_node(pos, GuiNode::new(node_type));
+                        self.try_connect(source, InPinId { node, input }, snarl);
+                        ui.close();
+                    }
+                }
+            }
+            AnyPins::In(pins) => {
+                let targets: Vec<_> = {
+                    let graph = SnarlGraph(snarl);
+                    let checker = TypeChecker::new(registry, &graph);
+                    pins.iter()
+                        .filter_map(|&pin| {
+                            let port = checker.input_port(in_pin(pin))?;
+                            Some((pin, port, checker.generic_binding(pin.node)))
+                        })
+                        .collect()
+                };
+                for node_type in registry.iter() {
+                    let matches: Vec<_> = targets
+                        .iter()
+                        .filter_map(|&(pin, port, binding)| {
+                            compatible_output(node_type, port, binding).map(|output| (pin, output))
+                        })
+                        .collect();
+                    if matches.is_empty() {
+                        continue;
+                    }
+                    if ui.button(node_type.info().title).clicked() {
+                        let node = snarl.insert_node(pos, GuiNode::new(node_type));
+                        for (pin, output) in matches {
+                            self.try_connect(OutPinId { node, output }, pin, snarl);
+                        }
+                        ui.close();
+                    }
+                }
+            }
+        }
+    }
+
+    fn has_node_menu(&mut self, _node: &GuiNode) -> bool {
+        true
+    }
+
+    fn show_node_menu(
+        &mut self,
+        node: NodeId,
+        _inputs: &[InPin],
+        _outputs: &[OutPin],
+        ui: &mut Ui,
+        snarl: &mut GuiSnarl,
+    ) {
+        if self.node_type(&snarl[node]).is_some() && ui.button("Run").clicked() {
+            self.run_requests.push(node);
+            ui.close();
+        }
+        if ui.button("Remove").clicked() {
+            snarl.remove_node(node);
+            prune(self.registry, snarl);
+            ui.close();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use {
+        super::*,
+        crate::graph::GuiNode,
+        egui::{Event, Id, Modifiers, PointerButton, RawInput},
+        egui_snarl::Snarl,
+        osint_core::nodes,
+    };
+
+    #[test]
+    fn view_is_pixel_aligned_without_losing_slow_pans() {
+        let mut view = ViewState {
+            pixels_per_point: 1.25,
+            ..Default::default()
+        };
+        let mut to_global = TSTransform::new(vec2(10.0, 0.0), 1.0);
+        view.apply(&mut to_global, false, ZOOM);
+        assert_eq!(to_global.translation.x * 1.25, (10.0_f32 * 1.25).round());
+
+        // Pans smaller than a pixel per frame must still add up.
+        let start = to_global.translation.x;
+        for _ in 0..10 {
+            to_global.translation.x += 0.2;
+            view.apply(&mut to_global, false, ZOOM);
+        }
+        assert!((to_global.translation.x - start - 2.0).abs() <= 0.5 / 1.25);
+    }
+
+    const ZOOM: RangeInclusive<f32> = 0.2..=2.0;
+
+    fn view_with_graph(graph: &[Rect]) -> ViewState {
+        let mut view = ViewState {
+            viewport: Rect::from_min_size(pos2(100.0, 50.0), vec2(800.0, 600.0)),
+            ..Default::default()
+        };
+        for (index, rect) in graph.iter().enumerate() {
+            view.node_rects.insert(NodeId(index), *rect);
+        }
+        view
+    }
+
+    #[test]
+    fn actual_size_keeps_the_view_center_fixed() {
+        let mut view = view_with_graph(&[]);
+        let mut to_global = TSTransform::new(vec2(40.0, 20.0), 0.5);
+        let center = view.viewport.center();
+        let graph_point = to_global.inverse() * center;
+
+        view.request = Some(ViewRequest::ActualSize);
+        view.apply(&mut to_global, false, ZOOM);
+
+        assert_eq!(to_global.scaling, 1.0);
+        assert_eq!(view.scale, 1.0);
+        assert!((to_global * graph_point - center).length() < 1.0);
+        assert_eq!(view.request, None);
+    }
+
+    #[test]
+    fn actual_size_centered_waits_for_the_node_sizes() {
+        let graph = Rect::from_min_max(pos2(1000.0, 1000.0), pos2(1400.0, 1200.0));
+        let mut view = view_with_graph(&[]);
+        let mut to_global = TSTransform::new(Vec2::ZERO, 0.4);
+        view.request = Some(ViewRequest::ActualSizeCentered);
+
+        view.apply(&mut to_global, true, ZOOM);
+        assert_eq!(view.request, Some(ViewRequest::ActualSizeCentered), "no node sizes yet");
+
+        view.node_rects.insert(NodeId(0), graph);
+        view.apply(&mut to_global, true, ZOOM);
+        assert_eq!(to_global.scaling, 1.0);
+        assert!((to_global * graph.center() - view.viewport.center()).length() < 1.0);
+    }
+
+    #[test]
+    fn fit_shows_the_whole_graph_within_the_zoom_limits() {
+        let wide = [
+            Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 100.0)),
+            Rect::from_min_size(pos2(2800.0, 400.0), vec2(200.0, 100.0)),
+        ];
+        let mut view = view_with_graph(&wide);
+        let mut to_global = TSTransform::default();
+        view.request = Some(ViewRequest::Fit);
+        view.apply(&mut to_global, true, ZOOM);
+
+        let expected = 800.0 / (3000.0 + 2.0 * ViewState::FIT_MARGIN);
+        assert!((to_global.scaling - expected).abs() < 1e-4);
+        for rect in wide {
+            assert!(view.viewport.contains_rect(to_global * rect));
+        }
+
+        // A tiny graph is not zoomed in beyond the maximum.
+        let mut view = view_with_graph(&[Rect::from_min_size(Pos2::ZERO, vec2(50.0, 20.0))]);
+        view.request = Some(ViewRequest::Fit);
+        view.apply(&mut to_global, true, ZOOM);
+        assert_eq!(to_global.scaling, 2.0);
+    }
+    struct Harness {
+        ctx: egui::Context,
+        registry: Registry,
+        style: GuiStyle,
+        snarl_style: SnarlStyle,
+        view: ViewState,
+        snarl: GuiSnarl,
+        time: f64,
+        ppp: f32,
+    }
+
+    impl Harness {
+        fn new() -> Self {
+            Self {
+                ctx: egui::Context::default(),
+                registry: nodes::registry(),
+                style: GuiStyle::default(),
+                snarl_style: SnarlStyle::new(),
+                view: ViewState::default(),
+                snarl: Snarl::new(),
+                time: 0.0,
+                ppp: 1.0,
+            }
+        }
+
+        fn frame(&mut self, events: Vec<Event>) {
+            self.time += 0.05;
+            let mut input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0))),
+                time: Some(self.time),
+                events,
+                ..Default::default()
+            };
+            input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(self.ppp);
+            let Self {
+                ctx,
+                registry,
+                style,
+                snarl_style,
+                view,
+                snarl,
+                ..
+            } = self;
+            let mut output = ctx.run_ui(input, |ui| {
+                let mut viewer = OsintViewer::new(registry, style, snarl_style, view);
+                snarl.show(&mut viewer, snarl_style, Id::new("snarl"), ui);
+            });
+            output.textures_delta.clear();
+        }
+
+        fn grip_on_screen(&self, node: NodeId) -> Pos2 {
+            let (shown, _) = self.view.last.expect("a frame was shown");
+            shown * self.view.grips[&node].center()
+        }
+
+        fn press(&mut self, pos: Pos2, pressed: bool) {
+            self.frame(vec![Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }]);
+        }
+    }
+
+    #[test]
+    fn dragging_the_grip_resizes_the_node_and_double_click_resets_it() {
+        let mut h = Harness::new();
+        let mut node = GuiNode::new(h.registry.get("select").unwrap());
+        node.size = Some([200.0, 120.0]);
+        let id = h.snarl.insert_node(pos2(100.0, 100.0), node);
+        for _ in 0..3 {
+            h.frame(vec![]);
+        }
+        let node_pos = h.snarl.get_node_info(id).unwrap().pos;
+
+        let start = h.grip_on_screen(id);
+        h.frame(vec![Event::PointerMoved(start)]);
+        h.press(start, true);
+        let screen_delta = vec2(60.0, 40.0);
+        for step in 1..=10 {
+            h.frame(vec![Event::PointerMoved(start + screen_delta * step as f32 / 10.0)]);
+        }
+        h.press(start + screen_delta, false);
+
+        let [width, height] = h.snarl[id].size.unwrap();
+        let graph_delta = screen_delta / h.view.scale;
+        assert!(width > 200.0 + graph_delta.x * 0.5 && width <= 200.0 + graph_delta.x + 1.0);
+        assert!(height > 120.0 + graph_delta.y * 0.5 && height <= 120.0 + graph_delta.y + 1.0);
+        assert_eq!(h.snarl.get_node_info(id).unwrap().pos, node_pos, "the node must not move");
+
+        h.frame(vec![]);
+        let grip = h.grip_on_screen(id);
+        h.frame(vec![Event::PointerMoved(grip)]);
+        for _ in 0..2 {
+            h.press(grip, true);
+            h.press(grip, false);
+        }
+        assert_eq!(h.snarl[id].size, None);
+    }
+
+    /// Node showing results, auto sized, settled (open animations finished).
+    fn results_node(h: &mut Harness, zoom_out_steps: usize) -> NodeId {
+        let mut node = GuiNode::new(h.registry.get("pagine_bianche").unwrap());
+        node.status = Some(NodeEvent::Finished {
+            outputs: vec![osint_core::graph::OutputPreview {
+                name: "results",
+                count: 20,
+                items: (0..20).map(|i| format!("ROSSI MARIO {i}")).collect(),
+            }],
+            reports: vec![],
+        });
+        let id = h.snarl.insert_node(pos2(100.0, 100.0), node);
+        // Let snarl do its initial placement before zooming.
+        for _ in 0..3 {
+            h.frame(vec![]);
+        }
+        for _ in 0..zoom_out_steps {
+            h.frame(vec![
+                Event::PointerMoved(pos2(300.0, 300.0)),
+                Event::Zoom(1.0 / 1.2),
+            ]);
+        }
+        for _ in 0..30 {
+            h.frame(vec![]);
+        }
+        id
+    }
+
+    #[test]
+    fn grip_follows_the_cursor_at_any_zoom_and_dpi() {
+        for (zoom_out_steps, ppp) in [(3, 1.0), (6, 1.0), (2, 1.25), (4, 1.5)] {
+            let mut h = Harness::new();
+            h.ppp = ppp;
+            let id = results_node(&mut h, zoom_out_steps);
+
+            let start = h.grip_on_screen(id);
+            assert!(
+                Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0)).contains(start),
+                "zoom {}: the grip starts off screen at {start:?}",
+                h.view.scale
+            );
+            h.frame(vec![Event::PointerMoved(start)]);
+            h.press(start, true);
+            let step = vec2(15.0, 10.0);
+            for i in 1..=12 {
+                let cursor = start + step * i as f32;
+                h.frame(vec![Event::PointerMoved(cursor)]);
+                // The grip is drawn before the frame's resize: one step behind.
+                let lag = cursor - h.grip_on_screen(id);
+                assert!(
+                    (lag - step).length() < 1.0,
+                    "zoom {} ppp {ppp} step {i}: grip lags {lag:?}",
+                    h.view.scale
+                );
+            }
+            h.press(start + step * 12.0, false);
+        }
+    }
+
+    #[test]
+    fn grip_catches_up_after_hitting_the_minimum_size() {
+        let mut h = Harness::new();
+        let id = results_node(&mut h, 3);
+
+        let start = h.grip_on_screen(id);
+        h.frame(vec![Event::PointerMoved(start)]);
+        h.press(start, true);
+        // Far beyond the minimum size, then back past the starting point.
+        let path = (1..=10)
+            .map(|i| start - vec2(40.0, 30.0) * i as f32)
+            .chain((1..=10).map(|i| start - vec2(400.0, 300.0) + vec2(43.0, 32.0) * i as f32));
+        let mut cursor = start;
+        for pos in path {
+            cursor = pos;
+            h.frame(vec![Event::PointerMoved(cursor)]);
+        }
+        h.frame(vec![Event::PointerMoved(cursor)]);
+        let offset = cursor - h.grip_on_screen(id);
+        assert!(offset.length() < 1.0, "grip is {offset:?} away from the cursor");
+        h.press(cursor, false);
+    }
+
+    #[test]
+    fn startup_is_at_actual_size_and_fit_shows_every_node() {
+        let mut h = Harness::new();
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0));
+        h.view.viewport = screen;
+        let text = h.registry.get("text").unwrap();
+        let left = h.snarl.insert_node(pos2(0.0, 0.0), GuiNode::new(text));
+        let right = h.snarl.insert_node(pos2(3000.0, 500.0), GuiNode::new(text));
+
+        h.view.request = Some(ViewRequest::ActualSizeCentered);
+        for _ in 0..5 {
+            h.frame(vec![]);
+        }
+        assert_eq!(h.view.scale, 1.0);
+        assert_eq!(h.view.request, None);
+
+        h.view.request = Some(ViewRequest::Fit);
+        for _ in 0..3 {
+            h.frame(vec![]);
+        }
+        assert!(h.view.scale < 1.0);
+        let (shown, _) = h.view.last.unwrap();
+        for node in [left, right] {
+            let rect = shown * h.view.node_rects[&node];
+            assert!(screen.contains_rect(rect), "{node:?} at {rect:?} is off screen");
+        }
+    }
+}

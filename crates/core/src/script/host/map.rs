@@ -1,52 +1,68 @@
+//! `show_map`: markers on a local OpenStreetMap page, each linking to Google Maps.
+
 use {
-    super::{PlotMarkersError, map_server},
-    crate::{SearchEngine, TryToLatLng},
-    google_maps::LatLng,
+    super::map_server,
+    crate::{
+        LatLng,
+        script::{ScriptResult, item::Item, record},
+    },
+    rhai::{Array, Dynamic, Engine, Map},
     serde::Serialize,
-    std::{fmt::Display, marker::PhantomData},
 };
 
-/// Shows positions in the browser on a local OpenStreetMap-based page, one marker
-/// per position. Each marker links to the same point on Google Maps.
-pub struct PlotMarkersEngine<Input: TryToLatLng> {
-    _phantom: PhantomData<Input>,
+pub(super) fn register(engine: &mut Engine) {
+    engine.register_fn("show_map", show_map);
 }
 
-impl<Input: TryToLatLng> PlotMarkersEngine<Input> {
-    pub fn new() -> Self {
-        Self {
-            _phantom: PhantomData,
+/// Opens a map with a marker per entry of `markers`: items with a position
+/// (skipped if they have no coordinates) or `#{ lat, lng, label }` maps.
+/// Returns the number of markers.
+fn show_map(markers: Array) -> ScriptResult<i64> {
+    let mut parsed = Vec::new();
+    for marker in markers {
+        if let Some(marker) = parse_marker(marker)? {
+            parsed.push(marker);
         }
     }
+    if parsed.is_empty() {
+        return Err("no positions to plot".into());
+    }
+    let html = map_html(&parsed).map_err(|error| error.to_string())?;
+    let url = map_server::serve(html).map_err(|error| format!("cannot serve the map: {error}"))?;
+    webbrowser::open(&url).map_err(|error| format!("cannot open the browser: {error}"))?;
+    Ok(parsed.len() as i64)
 }
 
-impl<Input: TryToLatLng> Default for PlotMarkersEngine<Input> {
-    fn default() -> Self {
-        Self::new()
+fn parse_marker(marker: Dynamic) -> ScriptResult<Option<Marker>> {
+    if let Some(item) = marker.clone().try_cast::<Item>() {
+        let position = item
+            .0
+            .view::<dyn crate::TryToLatLng>()
+            .ok_or_else(|| format!("`{}` has no position", item.0.type_info().name()))?;
+        return Ok(position.try_to_latlng().map(|&position| Marker {
+            position,
+            label: position_label(&item),
+        }));
     }
+
+    let ty = marker.type_name();
+    let mut map = marker
+        .try_cast::<Map>()
+        .ok_or_else(|| format!("markers must be items or `#{{ lat, lng, label }}`, not `{ty}`"))?;
+    let label = map
+        .remove("label")
+        .map(|label| label.to_string())
+        .unwrap_or_default();
+    let position = record::position(map.into())
+        .map_err(|error| format!("{error:#}"))?
+        .ok_or("markers need a position")?;
+    Ok(Some(Marker { position, label }))
 }
 
-impl<Input: TryToLatLng + Display + Send + Sync> SearchEngine for PlotMarkersEngine<Input> {
-    type Input = Vec<Input>;
-    type Output = Result<(), PlotMarkersError>;
-
-    async fn search(&mut self, input: &Self::Input) -> Self::Output {
-        let markers: Vec<Marker> = input
-            .iter()
-            .filter_map(|item| {
-                Some(Marker {
-                    position: *item.try_to_latlng()?,
-                    label: item.to_string(),
-                })
-            })
-            .collect();
-
-        if markers.is_empty() {
-            return Err(PlotMarkersError::NoPositions);
-        }
-        let url = map_server::serve(map_html(&markers)?)?;
-        Ok(webbrowser::open(&url)?)
-    }
+fn position_label(item: &Item) -> String {
+    item.0
+        .display()
+        .unwrap_or_else(|| item.0.type_info().name().to_owned())
 }
 
 #[derive(Debug, Serialize)]
@@ -120,7 +136,7 @@ mod tests {
 
     fn marker(lat: f64, lng: f64, label: &str) -> Marker {
         Marker {
-            position: LatLng::try_from_f64(lat, lng).unwrap(),
+            position: LatLng::new(lat, lng).unwrap(),
             label: label.to_owned(),
         }
     }

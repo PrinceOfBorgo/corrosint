@@ -4,6 +4,8 @@
 //! * A [`Capability`] is a trait object type (e.g. `dyn Address`) that input
 //!   ports can require instead of a concrete type. Every data type declares
 //!   which capabilities it provides (see [`data_type!`](crate::data_type)).
+//! * Types declared at runtime (e.g. by scripts) share one Rust type and are
+//!   told apart by name, see [`TypeInfo::named`].
 //! * A [`Value`] is a type-erased, cheaply clonable instance of a data type.
 //! * A [`Ref<C>`] is a [`Value`] viewed through capability `C`.
 
@@ -12,7 +14,7 @@ use std::{
     collections::HashMap,
     fmt,
     ops::Deref,
-    sync::{Arc, OnceLock, RwLock},
+    sync::{Arc, Mutex, OnceLock, RwLock},
 };
 
 type AnyData = dyn Any + Send + Sync;
@@ -82,7 +84,8 @@ impl CapabilityImpl {
     }
 }
 
-/// Static description of a concrete data type.
+/// Static description of a concrete data type. Types are equal when both
+/// their Rust type and their name are.
 pub struct TypeInfo {
     id: TypeId,
     name: &'static str,
@@ -104,6 +107,36 @@ impl TypeInfo {
                 name: T::NAME,
                 capabilities: T::capabilities(),
             }))
+        })
+    }
+
+    /// Type declared at runtime: values are Rust `T`s, but the type is
+    /// identified by `name`. `capabilities` must cast to `T`.
+    ///
+    /// Declarations are leaked, once per distinct name and capability set, so
+    /// that re-declaring an unchanged type (e.g. when scripts are reloaded)
+    /// does not allocate.
+    pub fn named<T: Any + Send + Sync>(
+        name: &str,
+        capabilities: Vec<CapabilityImpl>,
+    ) -> &'static TypeInfo {
+        static DECLARED: Mutex<Vec<&'static TypeInfo>> = Mutex::new(Vec::new());
+
+        let id = TypeId::of::<T>();
+        let mut declared = DECLARED.lock().unwrap();
+        let existing = declared.iter().copied().find(|info| {
+            info.id == id
+                && info.name == name
+                && info.capabilities().eq(capabilities.iter().map(CapabilityImpl::info))
+        });
+        existing.unwrap_or_else(|| {
+            let info: &'static TypeInfo = Box::leak(Box::new(TypeInfo {
+                id,
+                name: Box::leak(name.into()),
+                capabilities,
+            }));
+            declared.push(info);
+            info
         })
     }
 
@@ -134,7 +167,7 @@ impl TypeInfo {
 
 impl PartialEq for TypeInfo {
     fn eq(&self, other: &Self) -> bool {
-        self.id == other.id
+        self.id == other.id && self.name == other.name
     }
 }
 
@@ -161,11 +194,24 @@ impl Value {
         }
     }
 
+    /// A value of a type declared with [`TypeInfo::named`].
+    ///
+    /// # Panics
+    ///
+    /// If `ty` does not describe Rust type `T`.
+    pub fn with_type<T: Any + Send + Sync>(value: T, ty: &'static TypeInfo) -> Self {
+        assert_eq!(ty.id, TypeId::of::<T>(), "`{}` is not this Rust type", ty.name);
+        Self {
+            data: Arc::new(value),
+            ty,
+        }
+    }
+
     pub fn type_info(&self) -> &'static TypeInfo {
         self.ty
     }
 
-    pub fn downcast<T: DataType>(&self) -> Option<Arc<T>> {
+    pub fn downcast<T: Any + Send + Sync>(&self) -> Option<Arc<T>> {
         Arc::clone(&self.data).downcast::<T>().ok()
     }
 

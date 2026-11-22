@@ -9,7 +9,7 @@ use {
     egui_snarl::{NodeId, Snarl, ui::SnarlStyle},
     osint_core::{
         graph::{NodeEvent, Registry, execute},
-        nodes,
+        script::{self, Scripts},
     },
     std::sync::{
         Arc,
@@ -35,7 +35,7 @@ fn example_or_empty(registry: &Registry) -> GuiSnarl {
 }
 
 pub struct OsintApp {
-    registry: Arc<Registry>,
+    scripts: Scripts,
     snarl: GuiSnarl,
     snarl_style: SnarlStyle,
     style: GuiStyle,
@@ -53,18 +53,20 @@ impl OsintApp {
             serde_json::from_str(&cx.storage?.get_string(key)?).ok()
         }
 
-        let registry = Arc::new(nodes::registry());
+        let scripts = Scripts::load(script::default_dir());
+        print_errors(&scripts);
+        let registry = scripts.registry();
         let mut snarl: GuiSnarl = load::<GuiSnarl>(cx, GRAPH_KEY)
             .filter(|snarl| snarl.nodes().next().is_some())
-            .unwrap_or_else(|| example_or_empty(&registry));
-        prune(&registry, &mut snarl);
+            .unwrap_or_else(|| example_or_empty(registry));
+        prune(registry, &mut snarl);
 
         let (events_tx, events_rx) = channel();
         let mut view = ViewState::default();
         view.request = Some(ViewRequest::ActualSizeCentered);
 
         OsintApp {
-            registry,
+            scripts,
             snarl,
             snarl_style: load(cx, SNARL_STYLE_KEY).unwrap_or_else(SnarlStyle::new),
             style: load(cx, GUI_STYLE_KEY).unwrap_or_default(),
@@ -82,7 +84,7 @@ impl OsintApp {
         }
 
         let graph = snapshot(&self.snarl);
-        let registry = Arc::clone(&self.registry);
+        let registry = Arc::clone(self.scripts.registry());
         let tx = self.events_tx.clone();
         let repaint = ctx.clone();
         let task = self.runtime.spawn(async move {
@@ -109,7 +111,7 @@ impl OsintApp {
             self.snarl
                 .nodes_ids_data()
                 .filter(|(_, node)| {
-                    self.registry
+                    self.scripts.registry()
                         .get(&node.value.instance.kind)
                         .is_some_and(|t| !sinks_only || t.is_sink())
                 })
@@ -139,6 +141,43 @@ impl OsintApp {
             }
         }
     }
+
+    /// Picks up script changes. Running nodes finish with the old scripts.
+    fn reload_scripts(&mut self) {
+        self.scripts = self.scripts.reload();
+        print_errors(&self.scripts);
+        prune(self.scripts.registry(), &mut self.snarl);
+    }
+
+    /// Returns whether a reload was requested.
+    fn scripts_ui(&self, ui: &mut egui::Ui) -> bool {
+        ui.label(egui::RichText::new(self.scripts.dir().display().to_string()).monospace())
+            .on_hover_text("Set OSINT_SCRIPTS to use another directory");
+        ui.label(format!("{} node types", self.scripts.registry().iter().count()));
+        let reload = ui
+            .button("⟳ Reload scripts")
+            .on_hover_text("Load the scripts again (F5)")
+            .clicked();
+
+        let errors = self.scripts.errors();
+        if !errors.is_empty() {
+            ui.separator();
+            ui.colored_label(self.style.error_color, format!("{} broken scripts", errors.len()))
+                .on_hover_text("Node types of a broken script keep their last working version");
+            for error in errors {
+                let path = error.path.strip_prefix(self.scripts.dir()).unwrap_or(&error.path);
+                ui.strong(path.display().to_string());
+                ui.add(egui::Label::new(&error.message).wrap().selectable(true));
+            }
+        }
+        reload
+    }
+}
+
+fn print_errors(scripts: &Scripts) {
+    for error in scripts.errors() {
+        eprintln!("script error: {error}");
+    }
 }
 
 impl App for OsintApp {
@@ -146,13 +185,18 @@ impl App for OsintApp {
         self.apply_events();
         let ctx = ui.ctx().clone();
         let mut run_requests = Vec::new();
+        let mut reload = ui.input(|input| input.key_pressed(egui::Key::F5));
 
         egui::Panel::top("top_panel").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button("File", |ui| {
                     if ui.button("Load example").clicked() {
-                        self.snarl = example_or_empty(&self.registry);
+                        self.snarl = example_or_empty(self.scripts.registry());
                         self.view.request = Some(ViewRequest::ActualSizeCentered);
+                        ui.close();
+                    }
+                    if ui.button("Reload scripts (F5)").clicked() {
+                        reload = true;
                         ui.close();
                     }
                     if ui.button("Quit").clicked() {
@@ -201,9 +245,12 @@ impl App for OsintApp {
 
         egui::Panel::left("style").show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
+                egui::CollapsingHeader::new("Scripts")
+                    .default_open(true)
+                    .show(ui, |ui| reload |= self.scripts_ui(ui));
                 egui::CollapsingHeader::new("Colors")
                     .default_open(true)
-                    .show(ui, |ui| self.style.ui(ui, &self.registry));
+                    .show(ui, |ui| self.style.ui(ui, self.scripts.registry()));
                 egui::CollapsingHeader::new("Graph style").show(ui, |ui| {
                     egui_probe::Probe::new(&mut self.snarl_style).show(ui);
                 });
@@ -214,11 +261,14 @@ impl App for OsintApp {
             self.view.pixels_per_point = ui.ctx().pixels_per_point();
             self.view.viewport = ui.max_rect();
             let mut viewer =
-                OsintViewer::new(&self.registry, &self.style, &self.snarl_style, &mut self.view);
+                OsintViewer::new(self.scripts.registry(), &self.style, &self.snarl_style, &mut self.view);
             self.snarl
                 .show(&mut viewer, &self.snarl_style, egui::Id::new("snarl"), ui);
             run_requests = std::mem::take(&mut viewer.run_requests);
         });
+        if reload {
+            self.reload_scripts();
+        }
         self.run(run_requests, &ctx);
     }
 

@@ -803,10 +803,9 @@ impl SnarlViewer<GuiNode> for OsintViewer<'_> {
 mod tests {
     use {
         super::*,
-        crate::graph::GuiNode,
+        crate::graph::{GuiNode, bundled_registry},
         egui::{Event, Id, Modifiers, PointerButton, RawInput},
         egui_snarl::Snarl,
-        osint_core::nodes,
     };
 
     #[test]
@@ -898,7 +897,7 @@ mod tests {
     }
     struct Harness {
         ctx: egui::Context,
-        registry: Registry,
+        registry: Arc<Registry>,
         style: GuiStyle,
         snarl_style: SnarlStyle,
         view: ViewState,
@@ -911,7 +910,7 @@ mod tests {
         fn new() -> Self {
             Self {
                 ctx: egui::Context::default(),
-                registry: nodes::registry(),
+                registry: bundled_registry(),
                 style: GuiStyle::default(),
                 snarl_style: SnarlStyle::new(),
                 view: ViewState::default(),

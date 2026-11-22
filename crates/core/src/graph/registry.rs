@@ -1,5 +1,6 @@
 use {
     super::node::{Node, NodeInstance, NodeType},
+    anyhow::{Result, bail},
     std::{collections::HashMap, sync::Arc},
 };
 
@@ -21,15 +22,21 @@ impl Registry {
     ///
     /// If another node type with the same `kind` is already registered.
     pub fn register<N: Node>(&mut self, node: N) -> &mut Self {
-        let node_type = NodeType::new(node);
-        let kind = node_type.kind();
-        assert!(
-            !self.by_kind.contains_key(kind),
-            "node kind `{kind}` registered twice"
-        );
-        self.by_kind.insert(kind, self.types.len());
-        self.types.push(Arc::new(node_type));
+        if let Err(error) = self.insert(Arc::new(NodeType::new(node))) {
+            panic!("{error}");
+        }
         self
+    }
+
+    /// Adds a node type, failing if its `kind` is already registered.
+    pub fn insert(&mut self, node_type: Arc<NodeType>) -> Result<&mut Self> {
+        let kind = node_type.kind();
+        if self.by_kind.contains_key(kind) {
+            bail!("node kind `{kind}` registered twice");
+        }
+        self.by_kind.insert(kind, self.types.len());
+        self.types.push(node_type);
+        Ok(self)
     }
 
     pub fn get(&self, kind: &str) -> Option<&Arc<NodeType>> {

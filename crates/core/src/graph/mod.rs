@@ -1,6 +1,9 @@
 //! Generic, frontend-independent node graph.
 //!
-//! # Adding a node
+//! Node types are usually defined by scripts (see [`crate::script`]): the
+//! graph only sees their signatures and a [`NodeRunner`].
+//!
+//! # Adding a native node
 //!
 //! 1. If it produces a new data type, declare it once with
 //!    [`data_type!`](crate::data_type), listing the capabilities it provides
@@ -8,7 +11,7 @@
 //! 2. Implement [`Node`]: the `Inputs`/`Outputs` tuples define the ports.
 //!    Inputs may require a concrete type (`One<String>`), a capability
 //!    (`Many<dyn Address>`) or the node's type variable (`Many<Generic>`).
-//! 3. Register it in [`crate::nodes::registry`].
+//! 3. Register it in a [`Registry`].
 //!
 //! Frontends (the GUI) discover node types from the [`Registry`] and validate
 //! connections with the [`TypeChecker`], so no per-node GUI code is needed.
@@ -29,7 +32,10 @@ mod tests;
 pub use {
     data::{Capability, CapabilityImpl, CapabilityInfo, Caster, DataType, Ref, TypeInfo, Value},
     exec::{Graph, NodeEvent, NodeResult, OutputPreview, execute},
-    node::{BoxFuture, Context, InputsOf, Node, NodeInfo, NodeInstance, NodeType, OutputsOf},
+    node::{
+        BoxFuture, Context, InputsOf, Node, NodeInfo, NodeInstance, NodeRunner, NodeType,
+        OutputsOf,
+    },
     param::{ParamDefault, ParamMap, ParamSpec, ParamValue, Params},
     port::{
         Cardinality, Generic, InputItem, InputPort, InputSet, ItemType, Many, One, Opt,

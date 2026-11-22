@@ -106,3 +106,12 @@ pub fn prune(registry: &Registry, snarl: &mut GuiSnarl) {
         }
     }
 }
+
+/// The node types of the scripts shipped in the repository.
+#[cfg(test)]
+pub fn bundled_registry() -> std::sync::Arc<Registry> {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts");
+    let scripts = osint_core::script::Scripts::load(dir);
+    assert!(scripts.errors().is_empty(), "{:#?}", scripts.errors());
+    std::sync::Arc::clone(scripts.registry())
+}

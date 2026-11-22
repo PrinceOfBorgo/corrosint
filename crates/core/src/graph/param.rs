@@ -76,6 +76,7 @@ impl ParamSpec {
 pub type ParamMap = BTreeMap<String, ParamValue>;
 
 /// Parameter values of a running node, falling back to declared defaults.
+#[derive(Clone, Debug)]
 pub struct Params {
     specs: &'static [ParamSpec],
     values: ParamMap,
@@ -84,6 +85,11 @@ pub struct Params {
 impl Params {
     pub fn new(specs: &'static [ParamSpec], values: ParamMap) -> Self {
         Self { specs, values }
+    }
+
+    /// Declared parameters.
+    pub fn specs(&self) -> &'static [ParamSpec] {
+        self.specs
     }
 
     pub fn get(&self, name: &str) -> Option<ParamValue> {

@@ -1,6 +1,6 @@
 use {
     super::*,
-    crate::{data_type, nodes},
+    crate::{data_type, script},
     anyhow::Result,
     std::{fmt::Display, sync::Arc},
 };
@@ -36,7 +36,7 @@ impl Node for Upper {
 }
 
 fn registry() -> Registry {
-    let mut registry = nodes::registry();
+    let mut registry = script::bundled_registry();
     registry.register(MakeOpaque).register(Upper);
     registry
 }
@@ -93,9 +93,9 @@ fn ports_are_derived_from_the_node_signature() {
         panic!("expected two inputs");
     };
     assert_eq!(client.name, "client");
-    assert_eq!(
-        client.ty.item,
-        ItemType::Concrete(TypeInfo::of::<google_maps::Client>())
+    assert!(
+        matches!(client.ty.item, ItemType::Concrete(ty) if ty.name() == "Google Maps client"),
+        "declared by a script"
     );
     assert_eq!(addresses.ty.cardinality, Cardinality::Many);
     assert_eq!(

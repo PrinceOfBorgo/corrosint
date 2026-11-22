@@ -114,11 +114,11 @@ impl Builder<'_> {
 
 #[cfg(test)]
 mod tests {
-    use {super::*, osint_core::nodes};
+    use {super::*, crate::graph::bundled_registry};
 
     #[test]
     fn example_graph_is_valid() {
-        let registry = nodes::registry();
+        let registry = bundled_registry();
         let snarl = example_graph(&registry).unwrap();
 
         assert_eq!(snarl.nodes().count(), 10);

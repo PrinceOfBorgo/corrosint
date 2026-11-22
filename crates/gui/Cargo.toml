@@ -8,9 +8,7 @@ authors.workspace = true
 osint-core = { path = "../core" }
 
 anyhow = { workspace = true }
-google_maps = { workspace = true }
 tokio = { workspace = true }
-uom = { workspace = true, features = ["serde"] }
 
 egui = { version = "0.36.2" }                                           # dependi: disable-check
 egui-probe = { version = "0.13.0", features = ["derive"] }

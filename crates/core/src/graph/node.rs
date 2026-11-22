@@ -4,9 +4,9 @@ use {
     super::{
         data::Value,
         param::{ParamMap, ParamSpec, Params},
-        port::{InputSet, OutputSet, PortSpec, PortValue},
+        port::{Cardinality, InputSet, ItemType, OutputSet, PortSpec, PortType, PortValue},
     },
-    anyhow::Result,
+    anyhow::{Result, ensure},
     serde::{Deserialize, Serialize},
     std::{future::Future, marker::PhantomData, ops::Deref, pin::Pin, sync::Mutex},
 };
@@ -135,7 +135,12 @@ pub trait Node: Sized + Send + Sync + 'static {
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-trait Runner: Send + Sync {
+/// Type-erased implementation of a node. [`Node`]s get one automatically;
+/// implement it directly for node types only known at runtime (e.g. scripts)
+/// and wrap it with [`NodeType::from_runner`].
+pub trait NodeRunner: Send + Sync + 'static {
+    /// `inputs[i]` holds every value arriving at input `i`. Must return one
+    /// value per output port, matching the declared port types.
     fn run<'a>(
         &'a self,
         inputs: Vec<Vec<Value>>,
@@ -145,7 +150,7 @@ trait Runner: Send + Sync {
 
 struct TypedRunner<N>(N);
 
-impl<N: Node> Runner for TypedRunner<N> {
+impl<N: Node> NodeRunner for TypedRunner<N> {
     fn run<'a>(
         &'a self,
         inputs: Vec<Vec<Value>>,
@@ -179,7 +184,15 @@ pub struct NodeType {
     info: NodeInfo,
     inputs: Vec<PortSpec>,
     outputs: Vec<PortSpec>,
-    runner: Box<dyn Runner>,
+    runner: Box<dyn NodeRunner>,
+}
+
+fn port_specs(names: &'static [&'static str], types: Vec<PortType>) -> Vec<PortSpec> {
+    names
+        .iter()
+        .zip(types)
+        .map(|(&name, ty)| PortSpec { name, ty })
+        .collect()
 }
 
 impl NodeType {
@@ -188,20 +201,42 @@ impl NodeType {
         #[allow(clippy::let_unit_value)]
         let () = SignatureCheck::<N>::OK;
 
-        let ports = |names: &'static [&'static str], types: Vec<_>| {
-            names
-                .iter()
-                .zip(types)
-                .map(|(&name, ty)| PortSpec { name, ty })
-                .collect()
-        };
-
         Self {
             info: N::INFO,
-            inputs: ports(N::INFO.inputs, N::Inputs::port_types()),
-            outputs: ports(N::INFO.outputs, N::Outputs::port_types()),
+            inputs: port_specs(N::INFO.inputs, N::Inputs::port_types()),
+            outputs: port_specs(N::INFO.outputs, N::Outputs::port_types()),
             runner: Box::new(TypedRunner(node)),
         }
+    }
+
+    /// A node type whose ports are only known at runtime. `inputs` and
+    /// `outputs` are the types of the ports named in `info`.
+    pub fn from_runner(
+        info: NodeInfo,
+        inputs: Vec<PortType>,
+        outputs: Vec<PortType>,
+        runner: impl NodeRunner,
+    ) -> Result<Self> {
+        ensure!(
+            info.inputs.len() == inputs.len() && info.outputs.len() == outputs.len(),
+            "every port must have a name and a type"
+        );
+        for (name, output) in info.outputs.iter().zip(&outputs) {
+            ensure!(
+                output.cardinality != Cardinality::Optional,
+                "output `{name}` cannot be optional"
+            );
+            ensure!(
+                !matches!(output.item, ItemType::Capability(_)),
+                "output `{name}` must have a concrete or generic type, not `{output}`"
+            );
+        }
+        Ok(Self {
+            info,
+            inputs: port_specs(info.inputs, inputs),
+            outputs: port_specs(info.outputs, outputs),
+            runner: Box::new(runner),
+        })
     }
 
     pub fn info(&self) -> &NodeInfo {
@@ -231,7 +266,14 @@ impl NodeType {
 
     /// Runs the node. `inputs[i]` holds every value arriving at input `i`.
     pub async fn run(&self, inputs: Vec<Vec<Value>>, ctx: &Context) -> Result<Vec<PortValue>> {
-        self.runner.run(inputs, ctx).await
+        let outputs = self.runner.run(inputs, ctx).await?;
+        ensure!(
+            outputs.len() == self.outputs.len(),
+            "produced {} outputs instead of {}",
+            outputs.len(),
+            self.outputs.len()
+        );
+        Ok(outputs)
     }
 }
 

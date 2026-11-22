@@ -8,6 +8,4 @@ authors.workspace = true
 osint-core = { path = "../core" }
 
 anyhow = { workspace = true }
-google_maps = { workspace = true }
 tokio = { workspace = true }
-uom = { workspace = true }

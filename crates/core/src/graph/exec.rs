@@ -19,6 +19,7 @@ use {
 const PREVIEW_ITEMS: usize = 20;
 
 /// An owned graph, e.g. a snapshot of the GUI graph sent to a worker task.
+/// `Many` inputs receive the values of their wires in the order of `wires`.
 #[derive(Clone, Debug)]
 pub struct Graph<Id> {
     pub nodes: HashMap<Id, NodeInstance>,
@@ -160,11 +161,8 @@ where
     let mut inputs = Vec::with_capacity(node_type.inputs().len());
     for (port, spec) in node_type.inputs().iter().enumerate() {
         let to = Pin::new(id, port);
-        let mut sources = graph.sources(to);
-        sources.sort_by_key(|pin| (pin.node, pin.port));
-
         let mut values = Vec::new();
-        for from in sources {
+        for from in graph.sources(to) {
             if invalid.contains(&Wire { from, to }) {
                 return Err(format!("invalid connection to input `{}`", spec.name));
             }

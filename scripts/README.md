@@ -119,6 +119,7 @@ On top of [Rhai's standard library](https://rhai.rs/book/ref/index.html):
 | `report(text)`                            | message shown under the node in the GUI                                                         |
 | `print(text)`                             | writes to the standard output                                                                   |
 | `http_get(url)`, `http_get(url, headers)` | body of the response (fails on error statuses); browser user agent                              |
+| `http_post(url, body, headers)`           | body of the response (fails on error statuses, with the response body in the error)             |
 | `parse_json(text)`                        | JSON object to a map                                                                            |
 | `url_encode(text)`                        | percent-encodes a URL component                                                                 |
 | `url_join(base, url)`                     | resolves a relative URL                                                                         |

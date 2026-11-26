@@ -1,11 +1,11 @@
 //! Example graph shown on first start (and from *File → Load example*).
 
 use {
-    crate::graph::{GuiNode, GuiSnarl, SnarlGraph},
+    crate::graph::{GuiNode, GuiSnarl, connect},
     anyhow::{ensure, Context as _, Result},
     egui::pos2,
     egui_snarl::{InPinId, NodeId, OutPinId, Snarl},
-    osint_core::graph::{ParamValue, Pin, Registry, TypeChecker},
+    osint_core::graph::{ParamValue, Registry},
 };
 
 /// People search on Pagine Bianche, geocoded and plotted, plus the cities
@@ -101,20 +101,26 @@ impl Builder<'_> {
         };
         let output = port(from, output, true)?;
         let input = port(to, input, false)?;
+        let input = self.snarl[to].input_pin(input).context("missing input pin")?;
 
-        let allowed = TypeChecker::new(self.registry, &SnarlGraph(&self.snarl))
-            .can_connect(Pin::new(from, output), Pin::new(to, input));
-        ensure!(allowed, "the example wires an incompatible connection");
-
-        self.snarl
-            .connect(OutPinId { node: from, output }, InPinId { node: to, input });
+        let connected = connect(
+            self.registry,
+            &mut self.snarl,
+            OutPinId { node: from, output },
+            InPinId { node: to, input },
+        );
+        ensure!(connected, "the example wires an incompatible connection");
         Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use {super::*, crate::graph::bundled_registry};
+    use {
+        super::*,
+        crate::graph::{SnarlGraph, bundled_registry},
+        osint_core::graph::TypeChecker,
+    };
 
     #[test]
     fn example_graph_is_valid() {

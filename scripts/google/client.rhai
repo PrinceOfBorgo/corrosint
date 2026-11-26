@@ -12,7 +12,7 @@ fn node() {
         kind: "google_client",
         title: "Google client",
         category: "Google",
-        description: "Google Maps client. An empty API key falls back to GOOGLE_API_KEY (environment or .env).",
+        description: "Google Maps client. An empty API key falls back to GOOGLE_API_KEY (environment or .env). Each Google node needs its own API enabled for the key (see the node's description).",
         outputs: ["client: Google Maps client"],
         params: [#{ name: "api_key", value: "", secret: true }],
     }

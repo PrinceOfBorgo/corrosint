@@ -3,7 +3,7 @@
 
 use {
     crate::{
-        graph::{GuiNode, GuiSnarl, SnarlGraph, in_pin, out_pin, prune},
+        graph::{GuiNode, GuiSnarl, SnarlGraph, connect, in_pin, layout_inputs, out_pin, prune},
         style::{GuiStyle, contrast_text},
     },
     egui::{
@@ -28,6 +28,10 @@ const PREVIEW_MAX_HEIGHT: f32 = 160.0;
 const MIN_RESULTS_HEIGHT: f32 = 24.0;
 const GRIP_SIZE: f32 = 10.0;
 const MIN_NODE_SIZE: Vec2 = vec2(80.0, GRIP_SIZE);
+const TEXT_MARGIN: Vec2 = vec2(4.0, 2.0);
+const MIN_TEXT_WIDTH: f32 = 40.0;
+/// Width of text fields fitting their content, unless the content is wider.
+const DEFAULT_TEXT_WIDTH: f32 = 160.0;
 
 /// Pin with a small arrow: a circle for single values, a square for lists.
 /// Filled when connected.
@@ -36,13 +40,15 @@ pub struct OsintPin {
     filled: bool,
     many: bool,
     fill: Color32,
+    /// Vertical extent of the line joining the pins of the same list input.
+    rail: Option<RangeInclusive<f32>>,
 }
 
 impl SnarlPin for OsintPin {
     fn draw(
         self,
         snarl_style: &SnarlStyle,
-        _style: &Style,
+        style: &Style,
         rect: Rect,
         painter: &Painter,
     ) -> PinWireInfo {
@@ -67,6 +73,14 @@ impl SnarlPin for OsintPin {
         }));
 
         let radius = 0.5 * size.x;
+        if let Some(rail) = self.rail {
+            let stroke = Stroke::new(1.5, style.visuals.weak_text_color());
+            for (from, to) in [(*rail.start(), pos.y - radius), (pos.y + radius, *rail.end())] {
+                if from < to {
+                    painter.line_segment([pos2(pos.x, from), pos2(pos.x, to)], stroke);
+                }
+            }
+        }
         if self.many {
             let square = Rect::from_center_size(pos, Vec2::splat(2.0 * radius));
             if self.filled {
@@ -126,6 +140,9 @@ pub struct ViewState {
     /// Resize grips drawn last frame, in graph coordinates.
     #[cfg(test)]
     grips: HashMap<NodeId, Rect>,
+    /// Parameter editors drawn last frame, in graph coordinates.
+    #[cfg(test)]
+    fields: HashMap<NodeId, Vec<Rect>>,
 }
 
 impl Default for ViewState {
@@ -139,6 +156,8 @@ impl Default for ViewState {
             node_rects: HashMap::new(),
             #[cfg(test)]
             grips: HashMap::new(),
+            #[cfg(test)]
+            fields: HashMap::new(),
         }
     }
 }
@@ -242,6 +261,7 @@ impl<'a> OsintViewer<'a> {
             filled: connected,
             many: port.is_some_and(|p| p.cardinality == Cardinality::Many),
             fill: color,
+            rail: None,
         }
     }
 
@@ -250,29 +270,6 @@ impl<'a> OsintViewer<'a> {
             Some(ty) => self.style.type_color(ty.name()),
             None => self.style.item_color(item),
         }
-    }
-
-    /// Connects two pins if the signatures allow it, replacing the previous
-    /// wire of single-value inputs.
-    fn try_connect(&self, from: OutPinId, to: InPinId, snarl: &mut GuiSnarl) -> bool {
-        let (allowed, replace) = {
-            let graph = SnarlGraph(snarl);
-            let checker = TypeChecker::new(self.registry, &graph);
-            (
-                checker.can_connect(out_pin(from), in_pin(to)),
-                checker
-                    .input_port(in_pin(to))
-                    .is_some_and(|port| port.cardinality != Cardinality::Many),
-            )
-        };
-        if allowed {
-            if replace {
-                snarl.drop_inputs(to);
-            }
-            snarl.connect(from, to);
-            prune(self.registry, snarl);
-        }
-        allowed
     }
 
     fn show_status(&self, ui: &mut Ui, node: NodeId, status: &NodeEvent, height: Option<f32>) {
@@ -369,7 +366,9 @@ fn paint_grip(ui: &Ui, rect: Rect, response: &Response) {
     }
 }
 
-fn param_editor(ui: &mut Ui, spec: &ParamSpec, params: &mut ParamMap) {
+/// `fill`: text fields take the whole available width instead of fitting
+/// their content.
+fn param_editor(ui: &mut Ui, spec: &ParamSpec, params: &mut ParamMap, fill: bool) -> Response {
     let default = spec.default.to_value();
     let value = params
         .entry(spec.name.to_owned())
@@ -378,15 +377,38 @@ fn param_editor(ui: &mut Ui, spec: &ParamSpec, params: &mut ParamMap) {
         *value = default;
     }
     match value {
-        ParamValue::Text(text) => ui.add(
-            TextEdit::singleline(text)
-                .password(spec.secret)
-                .desired_width(160.0),
-        ),
+        ParamValue::Text(text) => {
+            // The grid gives its last column the remaining width.
+            let margin = TEXT_MARGIN.x * 2.0;
+            let available = (ui.available_width() - margin).max(MIN_TEXT_WIDTH);
+            let shown = if spec.secret { "" } else { text.as_str() };
+            // Room for the cursor at the end of the text.
+            let content = 8.0
+                + egui::WidgetText::from(shown)
+                    .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body)
+                    .size()
+                    .x;
+            let width = if fill {
+                available
+            } else {
+                content.clamp(DEFAULT_TEXT_WIDTH.min(available), available)
+            };
+            let truncated = (content > width).then(|| text.clone());
+            let response = ui.add(
+                TextEdit::singleline(text)
+                    .password(spec.secret)
+                    .margin(TEXT_MARGIN)
+                    .desired_width(width),
+            );
+            match truncated {
+                Some(text) => response.on_hover_text(text),
+                None => response,
+            }
+        }
         ParamValue::Number(number) => ui.add(DragValue::new(number).speed(0.1)),
         ParamValue::Integer(integer) => ui.add(DragValue::new(integer).speed(0.2)),
         ParamValue::Bool(flag) => ui.checkbox(flag, ""),
-    };
+    }
 }
 
 impl SnarlViewer<GuiNode> for OsintViewer<'_> {
@@ -395,6 +417,9 @@ impl SnarlViewer<GuiNode> for OsintViewer<'_> {
         let max_scale = self.snarl_style.max_scale.unwrap_or(2.0).max(min_scale);
         let has_nodes = snarl.nodes().next().is_some();
         self.view.apply(to_global, has_nodes, min_scale..=max_scale);
+        // Called before the nodes are drawn. egui-snarl removes the wires
+        // dragged away from an input with Ctrl itself, leaving empty pins.
+        layout_inputs(self.registry, snarl);
     }
 
     fn final_node_rect(&mut self, node: NodeId, rect: Rect, _ui: &mut Ui, _snarl: &mut GuiSnarl) {
@@ -470,7 +495,10 @@ impl SnarlViewer<GuiNode> for OsintViewer<'_> {
     }
 
     fn inputs(&mut self, node: &GuiNode) -> usize {
-        self.node_type(node).map_or(0, |t| t.inputs().len())
+        match self.node_type(node) {
+            Some(_) => node.input_count(),
+            None => 0,
+        }
     }
 
     fn outputs(&mut self, node: &GuiNode) -> usize {
@@ -486,22 +514,45 @@ impl SnarlViewer<GuiNode> for OsintViewer<'_> {
         let graph = SnarlGraph(snarl);
         let checker = TypeChecker::new(self.registry, &graph);
         let connected = !pin.remotes.is_empty();
-        let Some(port) = checker
-            .node_type(pin.id.node)
-            .and_then(|t| t.inputs().get(pin.id.input))
-        else {
+        let slot = snarl[pin.id.node].input_slot(pin.id.input);
+        let Some((slot, port)) = slot.and_then(|slot| {
+            let port = checker.node_type(pin.id.node)?.inputs().get(slot.port)?;
+            Some((slot, port))
+        }) else {
             return self.pin(true, connected, None, self.style.unknown_color);
         };
 
-        let ty = checker.incoming_type(in_pin(pin.id)).or_else(|| match port.ty.item {
-            ItemType::Generic => checker.generic_binding(pin.id.node),
-            _ => None,
-        });
+        // Each wire of a `Many` input has its own pin, colored by its source.
+        let ty = pin
+            .remotes
+            .iter()
+            .find_map(|&source| checker.output_type(out_pin(source))?.ty)
+            .or_else(|| match port.ty.item {
+                ItemType::Generic => checker.generic_binding(pin.id.node),
+                _ => None,
+            });
         let color = self.color_of(ty, port.ty.item);
 
+        // The pin is centered on the row given by egui-snarl, before resizing it.
+        let row = ui.max_rect();
+        let gap = ui.spacing().item_spacing.y;
+        let rail = (slot.count > 1).then(|| {
+            let top = if slot.index > 0 { row.top() - gap } else { row.center().y };
+            let last = slot.index + 1 == slot.count;
+            let bottom = if last { row.center().y } else { row.bottom() + gap };
+            top..=bottom
+        });
+
         ui.set_height(PIN_ROW_HEIGHT);
-        ui.label(port.name).on_hover_text(port.ty.to_string());
-        self.pin(true, connected, Some(port.ty), color)
+        if slot.index == 0 {
+            ui.label(port.name).on_hover_text(port.ty.to_string());
+        } else if !connected {
+            ui.weak("+").on_hover_text(format!("Connect here to add to `{}`", port.name));
+        }
+        OsintPin {
+            rail,
+            ..self.pin(true, connected, Some(port.ty), color)
+        }
     }
 
     fn show_output(
@@ -563,6 +614,8 @@ impl SnarlViewer<GuiNode> for OsintViewer<'_> {
         let node_type = self.node_type(&snarl[node]);
         let gui_node = &mut snarl[node];
         let size = gui_node.size.map(Vec2::from);
+        // Rects of the parameter editors.
+        let mut fields = Vec::new();
 
         let content = ui
             .vertical(|ui| {
@@ -585,7 +638,13 @@ impl SnarlViewer<GuiNode> for OsintViewer<'_> {
                             .show(ui, |ui| {
                                 for spec in node_type.params() {
                                     ui.label(spec.name);
-                                    param_editor(ui, spec, &mut gui_node.instance.params);
+                                    let field = param_editor(
+                                        ui,
+                                        spec,
+                                        &mut gui_node.instance.params,
+                                        size.is_some(),
+                                    );
+                                    fields.push(field.rect);
                                     ui.end_row();
                                 }
                             });
@@ -619,7 +678,10 @@ impl SnarlViewer<GuiNode> for OsintViewer<'_> {
             .on_hover_text("Drag to resize, double-click to fit the content");
         paint_grip(ui, grip, &response);
         #[cfg(test)]
-        self.view.grips.insert(node, grip);
+        {
+            self.view.grips.insert(node, grip);
+            self.view.fields.insert(node, fields);
+        }
 
         if response.double_clicked() {
             gui_node.size = None;
@@ -669,7 +731,7 @@ impl SnarlViewer<GuiNode> for OsintViewer<'_> {
     }
 
     fn connect(&mut self, from: &OutPin, to: &InPin, snarl: &mut GuiSnarl) {
-        self.try_connect(from.id, to.id, snarl);
+        connect(self.registry, snarl, from.id, to.id);
     }
 
     fn disconnect(&mut self, from: &OutPin, to: &InPin, snarl: &mut GuiSnarl) {
@@ -736,8 +798,12 @@ impl SnarlViewer<GuiNode> for OsintViewer<'_> {
                         continue;
                     };
                     if ui.button(node_type.info().title).clicked() {
-                        let node = snarl.insert_node(pos, GuiNode::new(node_type));
-                        self.try_connect(source, InPinId { node, input }, snarl);
+                        let new_node = GuiNode::new(node_type);
+                        let input = new_node.input_pin(input);
+                        let node = snarl.insert_node(pos, new_node);
+                        if let Some(input) = input {
+                            connect(registry, snarl, source, InPinId { node, input });
+                        }
                         ui.close();
                     }
                 }
@@ -748,7 +814,7 @@ impl SnarlViewer<GuiNode> for OsintViewer<'_> {
                     let checker = TypeChecker::new(registry, &graph);
                     pins.iter()
                         .filter_map(|&pin| {
-                            let port = checker.input_port(in_pin(pin))?;
+                            let port = checker.input_port(in_pin(snarl, pin)?)?;
                             Some((pin, port, checker.generic_binding(pin.node)))
                         })
                         .collect()
@@ -766,7 +832,7 @@ impl SnarlViewer<GuiNode> for OsintViewer<'_> {
                     if ui.button(node_type.info().title).clicked() {
                         let node = snarl.insert_node(pos, GuiNode::new(node_type));
                         for (pin, output) in matches {
-                            self.try_connect(OutPinId { node, output }, pin, snarl);
+                            connect(registry, snarl, OutPinId { node, output }, pin);
                         }
                         ui.close();
                     }
@@ -1076,6 +1142,33 @@ mod tests {
         let offset = cursor - h.grip_on_screen(id);
         assert!(offset.length() < 1.0, "grip is {offset:?} away from the cursor");
         h.press(cursor, false);
+    }
+
+    #[test]
+    fn text_fields_fit_their_content_or_fill_a_resized_node() {
+        // Rect of the `url` field and of the node.
+        let show = |url: &str, size: Option<[f32; 2]>| {
+            let mut h = Harness::new();
+            let mut node = GuiNode::new(h.registry.get("web_search").unwrap());
+            node.instance
+                .params
+                .insert("url".to_owned(), ParamValue::Text(url.to_owned()));
+            node.size = size;
+            let id = h.snarl.insert_node(pos2(100.0, 100.0), node);
+            for _ in 0..3 {
+                h.frame(vec![]);
+            }
+            (h.view.fields[&id][0], h.view.node_rects[&id])
+        };
+
+        let (short, _) = show("https://a.it/?q={}", None);
+        let (long, _) = show(&format!("https://www.google.com/search?q={{}}{}", "x".repeat(40)), None);
+        assert!(long.width() > short.width() + 40.0, "{short:?} {long:?}");
+        assert!(long.width() <= BODY_MAX_WIDTH);
+
+        let (field, node) = show("https://a.it/?q={}", Some([450.0, 60.0]));
+        assert!(field.width() > 300.0, "{field:?} in {node:?}");
+        assert!(node.right() - field.right() < 20.0, "{field:?} in {node:?}");
     }
 
     #[test]

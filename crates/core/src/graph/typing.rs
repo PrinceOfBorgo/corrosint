@@ -46,7 +46,8 @@ pub trait GraphView {
 
     fn wires(&self) -> Vec<Wire<Self::Id>>;
 
-    /// Output pins wired into the input pin `to`.
+    /// Output pins wired into the input pin `to`, in the order their values
+    /// are concatenated.
     fn sources(&self, to: Pin<Self::Id>) -> Vec<Pin<Self::Id>> {
         self.wires()
             .into_iter()

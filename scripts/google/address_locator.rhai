@@ -17,7 +17,7 @@ fn node() {
         kind: "address_locator",
         title: "Address locator",
         category: "Google",
-        description: "Geocodes every address with Google Maps.",
+        description: "Geocodes every address with Google Maps. Requires Geocoding API enabled for the key.",
         inputs: ["client: Google Maps client", "addresses: [impl Address]"],
         outputs: ["locations: [Located address]"],
     }

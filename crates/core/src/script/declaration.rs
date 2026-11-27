@@ -20,11 +20,41 @@ use {
 /// Record types declared by scripts, by name.
 pub(super) type Types = HashMap<String, Arc<RecordType>>;
 
-/// Name of the built-in text type.
-pub(super) const TEXT: &str = "Text";
+/// Types handed to scripts as Rhai values instead of items.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Builtin {
+    Text,
+    Integer,
+    Float,
+    Bool,
+}
+
+impl Builtin {
+    const ALL: [Builtin; 4] = [
+        Builtin::Text,
+        Builtin::Integer,
+        Builtin::Float,
+        Builtin::Bool,
+    ];
+
+    pub(super) fn info(self) -> &'static TypeInfo {
+        match self {
+            Builtin::Text => TypeInfo::of::<String>(),
+            Builtin::Integer => TypeInfo::of::<i64>(),
+            Builtin::Float => TypeInfo::of::<f64>(),
+            Builtin::Bool => TypeInfo::of::<bool>(),
+        }
+    }
+
+    fn named(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|builtin| builtin.info().name() == name)
+    }
+}
 
 pub(super) fn is_builtin_type(name: &str) -> bool {
-    name == TEXT
+    Builtin::named(name).is_some()
 }
 
 fn capability(name: &str) -> Result<CapabilityInfo> {
@@ -39,7 +69,7 @@ fn capability(name: &str) -> Result<CapabilityInfo> {
 /// What a script port carries.
 #[derive(Clone)]
 pub(super) enum PortItem {
-    Text,
+    Builtin(Builtin),
     Record(Arc<RecordType>),
     Capability(CapabilityInfo),
     Generic,
@@ -48,7 +78,7 @@ pub(super) enum PortItem {
 impl PortItem {
     pub(super) fn item_type(&self) -> ItemType {
         match self {
-            PortItem::Text => ItemType::Concrete(TypeInfo::of::<String>()),
+            PortItem::Builtin(builtin) => ItemType::Concrete(builtin.info()),
             PortItem::Record(record) => ItemType::Concrete(record.info()),
             PortItem::Capability(capability) => ItemType::Capability(*capability),
             PortItem::Generic => ItemType::Generic,
@@ -72,7 +102,7 @@ impl Port {
     }
 
     /// Parses `name: Type`, where `Type` is `X`, `[X]` (many) or `Option<X>`,
-    /// and `X` is a type name, `impl Capability` or `T` (generic).
+    /// and `X` is a built-in or record type name, `impl Capability` or `T` (generic).
     fn parse(declaration: &str, types: &Types) -> Result<Self> {
         let (name, ty) = declaration
             .split_once(':')
@@ -89,10 +119,13 @@ impl Port {
             (Cardinality::One, ty)
         };
 
-        let item = match item.trim() {
-            "T" => PortItem::Generic,
-            TEXT => PortItem::Text,
-            item => match item.strip_prefix("impl ") {
+        let item = item.trim();
+        let item = if item == "T" {
+            PortItem::Generic
+        } else if let Some(builtin) = Builtin::named(item) {
+            PortItem::Builtin(builtin)
+        } else {
+            match item.strip_prefix("impl ") {
                 Some(capability_name) => PortItem::Capability(capability(capability_name.trim())?),
                 None => PortItem::Record(
                     types
@@ -100,7 +133,7 @@ impl Port {
                         .with_context(|| format!("unknown type `{item}` in port `{name}`"))?
                         .clone(),
                 ),
-            },
+            }
         };
 
         Ok(Self {

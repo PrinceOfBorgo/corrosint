@@ -7,3 +7,6 @@
 use {crate::Address, crate::data_type, std::fmt::Display};
 
 data_type!(String => "Text": dyn Display, dyn Address);
+data_type!(i64 => "Integer": dyn Display);
+data_type!(f64 => "Float": dyn Display);
+data_type!(bool => "Bool": dyn Display);

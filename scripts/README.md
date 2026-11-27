@@ -50,7 +50,7 @@ Ports are declared as `"name: Type"`:
 
 `X` can be:
 
-- `Text`, the built-in string type;
+- a built-in type: `Text`, `Integer`, `Float` or `Bool`;
 - a record type declared in any script (see below);
 - `impl Display`, `impl Address` or `impl Position`, meaning any type with
   that capability (inputs only);
@@ -65,12 +65,13 @@ text, for example for API keys. Read parameters with `param("name")`.
 
 ### Inputs and outputs
 
-- `Text` inputs arrive as strings. All other inputs arrive as **items** (see
-  below).
+- Inputs of built-in types arrive as Rhai strings, integers, floats and bools.
+  All other inputs arrive as **items** (see below).
 - With one output, `run` returns its value. With several outputs, it returns a
   map with one entry per output name. Sinks (no outputs) return nothing.
-- Values for `Text` outputs are strings. Values for record outputs are maps of
-  fields. Items received as inputs can be returned unchanged.
+- Values for built-in outputs are Rhai values of that type (`Float` also
+  accepts integers). Values for record outputs are maps of fields. Items
+  received as inputs can be returned unchanged.
 - `throw "message"` makes the node fail with that message.
 
 ## Record types
@@ -98,7 +99,7 @@ all scripts.
 
 ## Items
 
-Values received through non-`Text` inputs:
+Values received through inputs that are not of a built-in type:
 
 | Expression                          | Result                                 |
 | ----------------------------------- | -------------------------------------- |

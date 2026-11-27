@@ -85,7 +85,10 @@ fn bundled_scripts_load_without_errors() {
         kinds,
         [
             "address_locator",
+            "bool",
+            "float",
             "google_client",
+            "integer",
             "localities",
             "log",
             "pagine_bianche",

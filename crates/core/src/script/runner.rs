@@ -2,13 +2,11 @@
 
 use {
     super::{
-        declaration::{Port, PortItem},
+        declaration::{Builtin, Port, PortItem},
         host::{self, RunState},
         item::Item,
     },
-    crate::graph::{
-        BoxFuture, Cardinality, Context, NodeRunner, Params, PortValue, TypeInfo, Value,
-    },
+    crate::graph::{BoxFuture, Cardinality, Context, NodeRunner, Params, PortValue, Value},
     anyhow::{Context as _, Result, anyhow, bail, ensure},
     rhai::{AST, Array, CallFnOptions, Dynamic, Engine, Map, Scope},
     std::sync::Arc,
@@ -118,16 +116,15 @@ impl Inner {
     }
 }
 
-/// Text is passed as strings, everything else as [`Item`]s.
+/// Built-in types are passed as Rhai values, everything else as [`Item`]s.
 fn to_script(port: &Port, values: Vec<Value>) -> Result<Dynamic> {
     let convert = |value: Value| -> Result<Dynamic> {
         let ty = value.type_info();
         match &port.item {
-            PortItem::Text => {
-                let text = value
-                    .downcast::<String>()
-                    .with_context(|| format!("expected `Text`, got `{}`", ty.name()))?;
-                return Ok(String::clone(&text).into());
+            PortItem::Builtin(builtin) => {
+                return builtin_to_script(*builtin, &value).with_context(|| {
+                    format!("expected `{}`, got `{}`", builtin.info().name(), ty.name())
+                });
             }
             PortItem::Record(record) => ensure!(
                 ty == record.info(),
@@ -185,13 +182,13 @@ fn from_script(engine: &Engine, port: &Port, value: Dynamic) -> Result<PortValue
     }
 }
 
-/// Strings become text, maps become records of the port's type, and items
-/// are passed on unchanged.
+/// Rhai values become built-in values, maps become records of the port's
+/// type, and items are passed on unchanged.
 fn item_from_script(engine: &Engine, item: &PortItem, value: Dynamic) -> Result<Value> {
     let ty = value.type_name();
     if let Some(Item(value)) = value.clone().try_cast::<Item>() {
         let expected = match item {
-            PortItem::Text => Some(TypeInfo::of::<String>()),
+            PortItem::Builtin(builtin) => Some(builtin.info()),
             PortItem::Record(record) => Some(record.info()),
             PortItem::Capability(_) | PortItem::Generic => None,
         };
@@ -207,12 +204,7 @@ fn item_from_script(engine: &Engine, item: &PortItem, value: Dynamic) -> Result<
     }
 
     match item {
-        PortItem::Text => {
-            let text = value
-                .into_string()
-                .map_err(|_| anyhow!("expected a string, got `{ty}`"))?;
-            Ok(Value::new(text))
-        }
+        PortItem::Builtin(builtin) => builtin_from_script(*builtin, value),
         PortItem::Record(record) => {
             let fields = value.try_cast::<Map>().with_context(|| {
                 format!(
@@ -225,4 +217,30 @@ fn item_from_script(engine: &Engine, item: &PortItem, value: Dynamic) -> Result<
         PortItem::Generic => bail!("expected one of the input items, got `{ty}`"),
         PortItem::Capability(_) => unreachable!("outputs cannot require a capability"),
     }
+}
+
+fn builtin_to_script(builtin: Builtin, value: &Value) -> Option<Dynamic> {
+    Some(match builtin {
+        Builtin::Text => String::clone(&*value.downcast::<String>()?).into(),
+        Builtin::Integer => (*value.downcast::<i64>()?).into(),
+        Builtin::Float => (*value.downcast::<f64>()?).into(),
+        Builtin::Bool => (*value.downcast::<bool>()?).into(),
+    })
+}
+
+/// Integers are accepted as floats too.
+fn builtin_from_script(builtin: Builtin, value: Dynamic) -> Result<Value> {
+    let ty = value.type_name();
+    let (value, expected) = match builtin {
+        Builtin::Text => (value.into_string().ok().map(Value::new), "a string"),
+        Builtin::Integer => (value.as_int().ok().map(Value::new), "an integer"),
+        Builtin::Float => {
+            let float = value
+                .as_float()
+                .or_else(|_| value.as_int().map(|int| int as f64));
+            (float.ok().map(Value::new), "a number")
+        }
+        Builtin::Bool => (value.as_bool().ok().map(Value::new), "a bool"),
+    };
+    value.with_context(|| format!("expected {expected}, got `{ty}`"))
 }

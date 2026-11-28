@@ -1,7 +1,12 @@
-//! Node parameters: values configured on a node instance (not received
-//! through wires). The GUI renders an editor for each one automatically.
+//! Node parameters: values configured on a node instance. The GUI renders an
+//! editor for each one automatically. Every parameter is also an optional
+//! input of the node: a value arriving there replaces the configured one.
 
 use {
+    super::{
+        data::{TypeInfo, Value},
+        port::{Cardinality, ItemType, PortType},
+    },
     serde::{Deserialize, Serialize},
     std::collections::BTreeMap,
 };
@@ -12,6 +17,31 @@ pub enum ParamValue {
     Number(f64),
     Integer(i64),
     Bool(bool),
+}
+
+impl ParamValue {
+    pub fn into_value(self) -> Value {
+        match self {
+            ParamValue::Text(value) => Value::new(value),
+            ParamValue::Number(value) => Value::new(value),
+            ParamValue::Integer(value) => Value::new(value),
+            ParamValue::Bool(value) => Value::new(value),
+        }
+    }
+
+    /// The value of a parameter of the same kind as `default`, if `value`
+    /// has the parameter's type.
+    pub fn from_value(value: &Value, default: ParamDefault) -> Option<Self> {
+        if value.type_info() != default.type_info() {
+            return None;
+        }
+        Some(match default {
+            ParamDefault::Text(_) => ParamValue::Text(String::clone(&*value.downcast()?)),
+            ParamDefault::Number(_) => ParamValue::Number(*value.downcast()?),
+            ParamDefault::Integer(_) => ParamValue::Integer(*value.downcast()?),
+            ParamDefault::Bool(_) => ParamValue::Bool(*value.downcast()?),
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -29,6 +59,24 @@ impl ParamDefault {
             ParamDefault::Number(v) => ParamValue::Number(v),
             ParamDefault::Integer(v) => ParamValue::Integer(v),
             ParamDefault::Bool(v) => ParamValue::Bool(v),
+        }
+    }
+
+    /// Type of the values of the parameter: `Text`, `Float`, `Integer` or `Bool`.
+    pub fn type_info(self) -> &'static TypeInfo {
+        match self {
+            ParamDefault::Text(_) => TypeInfo::of::<String>(),
+            ParamDefault::Number(_) => TypeInfo::of::<f64>(),
+            ParamDefault::Integer(_) => TypeInfo::of::<i64>(),
+            ParamDefault::Bool(_) => TypeInfo::of::<bool>(),
+        }
+    }
+
+    /// Type of the input of the parameter.
+    pub fn port_type(self) -> PortType {
+        PortType {
+            item: ItemType::Concrete(self.type_info()),
+            cardinality: Cardinality::Optional,
         }
     }
 }

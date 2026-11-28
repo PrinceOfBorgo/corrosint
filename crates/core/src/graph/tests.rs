@@ -35,9 +35,21 @@ impl Node for Upper {
     }
 }
 
+struct MinusOne;
+
+impl Node for MinusOne {
+    const INFO: NodeInfo = NodeInfo::new("minus_one", "Minus one").outputs(&["n"]);
+    type Inputs = ();
+    type Outputs = (One<i64>,);
+
+    async fn run(&self, (): InputsOf<Self>, _: &Context) -> Result<OutputsOf<Self>> {
+        Ok((-1,))
+    }
+}
+
 fn registry() -> Registry {
     let mut registry = script::bundled_registry();
-    registry.register(MakeOpaque).register(Upper);
+    registry.register(MakeOpaque).register(Upper).register(MinusOne);
     registry
 }
 
@@ -223,6 +235,33 @@ fn values_are_viewed_through_capabilities() {
     assert_eq!(text.display().as_deref(), Some("Via Roma 1"));
     assert!(Value::new(Opaque).view::<dyn Display>().is_none());
     assert_eq!(text.downcast::<String>().as_deref().map(String::as_str), Some("Via Roma 1"));
+}
+
+#[tokio::test]
+async fn wired_parameters_replace_the_node_values() {
+    let registry = registry();
+    let select_type = registry.get("select").unwrap();
+    let index = select_type.param_input(0);
+    assert_eq!(select_type.inputs()[index].name, "index");
+    assert_eq!(select_type.inputs()[index].ty.to_string(), "Option<Integer>");
+    assert_eq!(select_type.input_param(index).unwrap().name, "index");
+    assert!(select_type.input_param(0).is_none());
+
+    let mut g = Builder::new(&registry);
+    let hello = g.node(1, "text");
+    let world = g.node(2, "text");
+    let select = g.node(3, "select");
+    let minus_one = g.node(4, "minus_one");
+    g.param(hello, "value", ParamValue::Text("hello".into()));
+    g.param(world, "value", ParamValue::Text("world".into()));
+    g.wire((hello, 0), (select, 0));
+    g.wire((world, 0), (select, 0));
+    assert!(!g.can_connect((hello, 0), (select, index)), "Text into an Integer parameter");
+    g.wire((minus_one, 0), (select, index));
+
+    let results = execute(&registry, &g.graph, &[select], |_, _| {}).await;
+    let selected = results[&select].as_ref().unwrap()[0].values()[0].downcast::<String>();
+    assert_eq!(selected, Some(Arc::new(String::from("world"))));
 }
 
 #[tokio::test]

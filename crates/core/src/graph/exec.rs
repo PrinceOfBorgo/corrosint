@@ -3,8 +3,7 @@
 use {
     super::{
         data::Value,
-        node::{Context, NodeInstance},
-        param::Params,
+        node::NodeInstance,
         port::PortValue,
         registry::Registry,
         typing::{GraphView, Pin, TypeChecker, Wire},
@@ -108,10 +107,9 @@ where
             Err(error) => Err(error),
             Ok((node_type, inputs)) => {
                 on_event(id, NodeEvent::Started);
-                let instance = &graph.nodes[&id];
-                let ctx = Context::new(Params::new(node_type.params(), instance.params.clone()));
-                match node_type.run(inputs, &ctx).await {
-                    Ok(outputs) => {
+                let params = graph.nodes[&id].params.clone();
+                match node_type.run(inputs, params).await {
+                    Ok((outputs, reports)) => {
                         let previews = node_type
                             .outputs()
                             .iter()
@@ -122,7 +120,7 @@ where
                             id,
                             NodeEvent::Finished {
                                 outputs: previews,
-                                reports: ctx.into_reports(),
+                                reports,
                             },
                         );
                         Ok(outputs)

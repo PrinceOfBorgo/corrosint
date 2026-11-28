@@ -60,8 +60,13 @@ Ports are declared as `"name: Type"`:
 ### Parameters
 
 `#{ name: "...", value: ..., secret: false }`. The type of `value` sets the
-editor the GUI shows: string, integer, float or bool. `secret: true` hides the
-text, for example for API keys. Read parameters with `param("name")`.
+type of the parameter (`Text`, `Integer`, `Float` or `Bool`) and the editor
+the GUI shows. `secret: true` hides the text, for example for API keys. Read
+parameters with `param("name")`.
+
+Every parameter is also an optional input of the node, of its type, after the
+declared inputs. A value arriving there replaces the one set in the node, and
+is what `param` returns. Parameters and inputs can't share a name.
 
 ### Inputs and outputs
 

@@ -3,10 +3,10 @@
 use {
     super::{
         data::Value,
-        param::{ParamMap, ParamSpec, Params},
+        param::{ParamMap, ParamSpec, ParamValue, Params},
         port::{Cardinality, InputSet, ItemType, OutputSet, PortSpec, PortType, PortValue},
     },
-    anyhow::{Result, ensure},
+    anyhow::{Context as _, Result, bail, ensure},
     serde::{Deserialize, Serialize},
     std::{future::Future, marker::PhantomData, ops::Deref, pin::Pin, sync::Mutex},
 };
@@ -139,8 +139,9 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// implement it directly for node types only known at runtime (e.g. scripts)
 /// and wrap it with [`NodeType::from_runner`].
 pub trait NodeRunner: Send + Sync + 'static {
-    /// `inputs[i]` holds every value arriving at input `i`. Must return one
-    /// value per output port, matching the declared port types.
+    /// `inputs[i]` holds every value arriving at the declared input `i` (the
+    /// parameters, wired or not, are in `ctx`). Must return one value per
+    /// output port, matching the declared port types.
     fn run<'a>(
         &'a self,
         inputs: Vec<Vec<Value>>,
@@ -182,6 +183,7 @@ impl<N: Node> SignatureCheck<N> {
 /// Type-erased node type, as stored in the [`Registry`](super::Registry).
 pub struct NodeType {
     info: NodeInfo,
+    /// The declared inputs, followed by one input per parameter.
     inputs: Vec<PortSpec>,
     outputs: Vec<PortSpec>,
     runner: Box<dyn NodeRunner>,
@@ -195,15 +197,40 @@ fn port_specs(names: &'static [&'static str], types: Vec<PortType>) -> Vec<PortS
         .collect()
 }
 
+/// The declared inputs followed by the inputs of the parameters, which must
+/// not share their names.
+fn input_specs(info: &NodeInfo, types: Vec<PortType>) -> Result<Vec<PortSpec>> {
+    for param in info.params {
+        ensure!(
+            !info.inputs.contains(&param.name),
+            "parameter `{}` has the same name as an input",
+            param.name
+        );
+    }
+    let params = info.params.iter().map(|param| PortSpec {
+        name: param.name,
+        ty: param.default.port_type(),
+    });
+    Ok(port_specs(info.inputs, types)
+        .into_iter()
+        .chain(params)
+        .collect())
+}
+
 impl NodeType {
+    /// # Panics
+    ///
+    /// If a parameter has the same name as an input.
     pub fn new<N: Node>(node: N) -> Self {
         // Fails to compile if port names and port types disagree.
         #[allow(clippy::let_unit_value)]
         let () = SignatureCheck::<N>::OK;
 
+        let inputs = input_specs(&N::INFO, N::Inputs::port_types())
+            .unwrap_or_else(|error| panic!("node `{}`: {error}", N::INFO.kind));
         Self {
             info: N::INFO,
-            inputs: port_specs(N::INFO.inputs, N::Inputs::port_types()),
+            inputs,
             outputs: port_specs(N::INFO.outputs, N::Outputs::port_types()),
             runner: Box::new(TypedRunner(node)),
         }
@@ -233,7 +260,7 @@ impl NodeType {
         }
         Ok(Self {
             info,
-            inputs: port_specs(info.inputs, inputs),
+            inputs: input_specs(&info, inputs)?,
             outputs: port_specs(info.outputs, outputs),
             runner: Box::new(runner),
         })
@@ -247,6 +274,8 @@ impl NodeType {
         self.info.kind
     }
 
+    /// The declared inputs, followed by one optional input per parameter
+    /// (see [`NodeType::param_input`]).
     pub fn inputs(&self) -> &[PortSpec] {
         &self.inputs
     }
@@ -259,21 +288,73 @@ impl NodeType {
         self.info.params
     }
 
+    /// Input of the parameter at `index` in [`NodeType::params`].
+    pub fn param_input(&self, index: usize) -> usize {
+        self.info.inputs.len() + index
+    }
+
+    /// The parameter set by input `port`, if it is the input of a parameter.
+    pub fn input_param(&self, port: usize) -> Option<&'static ParamSpec> {
+        self.info
+            .params
+            .get(port.checked_sub(self.info.inputs.len())?)
+    }
+
     /// A sink has no outputs: it only performs side effects (log, browser, ...).
     pub fn is_sink(&self) -> bool {
         self.outputs.is_empty()
     }
 
-    /// Runs the node. `inputs[i]` holds every value arriving at input `i`.
-    pub async fn run(&self, inputs: Vec<Vec<Value>>, ctx: &Context) -> Result<Vec<PortValue>> {
-        let outputs = self.runner.run(inputs, ctx).await?;
+    /// Runs the node with the parameter values `params`, returning its
+    /// outputs and reports. `inputs[i]` holds every value arriving at input
+    /// `i`; a value arriving at the input of a parameter replaces its value.
+    pub async fn run(
+        &self,
+        inputs: Vec<Vec<Value>>,
+        params: ParamMap,
+    ) -> Result<(Vec<PortValue>, Vec<String>)> {
+        let (inputs, params) = self.bind_params(inputs, params)?;
+        let ctx = Context::new(params);
+        let outputs = self.runner.run(inputs, &ctx).await?;
         ensure!(
             outputs.len() == self.outputs.len(),
             "produced {} outputs instead of {}",
             outputs.len(),
             self.outputs.len()
         );
-        Ok(outputs)
+        Ok((outputs, ctx.into_reports()))
+    }
+
+    /// Splits `inputs` into the values of the declared inputs and the
+    /// parameters, with the values of the parameter inputs in place of `params`.
+    fn bind_params(
+        &self,
+        mut inputs: Vec<Vec<Value>>,
+        mut params: ParamMap,
+    ) -> Result<(Vec<Vec<Value>>, Params)> {
+        inputs.resize_with(self.inputs.len(), Vec::new);
+        let wired = inputs.split_off(self.info.inputs.len());
+        for (spec, values) in self.info.params.iter().zip(wired) {
+            let value = match <[Value; 1]>::try_from(values) {
+                Ok([value]) => value,
+                Err(values) if values.is_empty() => continue,
+                Err(values) => bail!(
+                    "parameter `{}`: expected at most one value, got {}",
+                    spec.name,
+                    values.len()
+                ),
+            };
+            let param = ParamValue::from_value(&value, spec.default).with_context(|| {
+                format!(
+                    "parameter `{}`: expected `{}`, got `{}`",
+                    spec.name,
+                    spec.default.type_info().name(),
+                    value.type_info().name()
+                )
+            })?;
+            params.insert(spec.name.to_owned(), param);
+        }
+        Ok((inputs, Params::new(self.info.params, params)))
     }
 }
 

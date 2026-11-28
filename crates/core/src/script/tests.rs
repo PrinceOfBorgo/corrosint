@@ -175,6 +175,72 @@ async fn scripts_produce_and_consume_records() {
     );
 }
 
+const COUNT: &str = r#"
+fn node() {
+    #{
+        kind: "count",
+        inputs: ["names: [Text]"],
+        outputs: ["count: Integer", "half: Float", "many: Bool"],
+    }
+}
+
+fn run(names) {
+    #{ count: names.len(), half: names.len() / 2, many: names.len() > 1 }
+}
+"#;
+
+const DESCRIBE_NUMBERS: &str = r#"
+fn node() {
+    #{
+        kind: "describe_numbers",
+        inputs: ["count: Integer", "half: Float"],
+        outputs: ["text: Text"],
+        params: [#{ name: "label", value: "n" }, #{ name: "many", value: false }],
+    }
+}
+
+fn run(count, half) {
+    `${param("label")}: ${type_of(count)} ${count}, ${type_of(half)} ${half}, ${param("many")}`
+}
+"#;
+
+#[tokio::test]
+async fn built_in_values_and_wired_parameters_reach_scripts() {
+    let dir = TempScripts::new(&[
+        ("names.rhai", NAMES),
+        ("count.rhai", COUNT),
+        ("describe_numbers.rhai", DESCRIBE_NUMBERS),
+    ]);
+    let scripts = dir.load();
+    assert!(scripts.errors().is_empty(), "{:#?}", scripts.errors());
+    let registry = scripts.registry();
+    let describe = registry.get("describe_numbers").unwrap();
+    let ports: Vec<_> = describe.inputs().iter().map(|port| port.ty.to_string()).collect();
+    assert_eq!(ports, ["Integer", "Float", "Option<Text>", "Option<Bool>"]);
+
+    let mut graph = Graph::default();
+    for (id, kind) in ["names", "count", "describe_numbers", "names"].iter().enumerate() {
+        graph.nodes.insert(id, registry.instantiate(kind).unwrap());
+    }
+    let wire = |from: (usize, usize), to: (usize, usize)| Wire {
+        from: Pin::new(from.0, from.1),
+        to: Pin::new(to.0, to.1),
+    };
+    graph.wires = vec![
+        wire((0, 0), (1, 0)),
+        wire((1, 0), (2, 0)),
+        wire((1, 1), (2, 1)),
+        wire((1, 2), (2, describe.param_input(1))),
+    ];
+    let mut results = execute(registry, &graph, &[2], |_, _| {}).await;
+    assert_eq!(texts(&results.remove(&2).unwrap(), 0), ["n: i64 2, f64 1.0, true"]);
+
+    // A list cannot set a parameter.
+    graph.wires.push(wire((3, 0), (2, describe.param_input(0))));
+    let error = format!("{:?}", execute(registry, &graph, &[2], |_, _| {}).await[&2]);
+    assert!(error.contains("invalid connection to input `label`"), "{error}");
+}
+
 #[test]
 fn broken_scripts_are_reported_and_the_others_still_load() {
     let dir = TempScripts::new(&[
@@ -200,6 +266,10 @@ fn broken_scripts_are_reported_and_the_others_still_load() {
             "capability_output.rhai",
             r#"fn node() { #{ kind: "c", outputs: ["x: impl Address"] } } fn run() {}"#,
         ),
+        (
+            "clash.rhai",
+            r#"fn node() { #{ kind: "p", inputs: ["x: Text"], params: [#{ name: "x", value: 1 }] } } fn run(x) {}"#,
+        ),
         ("library.rhai", "fn helper() { 1 }"),
     ]);
     let scripts = dir.load();
@@ -222,7 +292,8 @@ fn broken_scripts_are_reported_and_the_others_still_load() {
     assert!(error("typo.rhai").contains("unknown field `titel`"));
     assert!(error("twice.rhai").contains("registered twice"));
     assert!(error("capability_output.rhai").contains("concrete or generic"));
-    assert_eq!(scripts.errors().len(), 6, "libraries are not errors");
+    assert!(error("clash.rhai").contains("same name as an input"));
+    assert_eq!(scripts.errors().len(), 7, "libraries are not errors");
 }
 
 #[test]

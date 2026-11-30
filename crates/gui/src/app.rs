@@ -8,7 +8,7 @@ use {
     eframe::{App, CreationContext},
     egui_snarl::{NodeId, Snarl, ui::SnarlStyle},
     osint_core::{
-        graph::{NodeEvent, Registry, execute},
+        graph::{Graph, NodeEvent, Registry, execute},
         script::{self, Scripts},
     },
     std::sync::{
@@ -180,9 +180,28 @@ fn print_errors(scripts: &Scripts) {
     }
 }
 
+fn clear_stale_results(before: &Graph<NodeId>, snarl: &mut GuiSnarl) {
+    let after = snapshot(snarl);
+    let changed = before.wires != after.wires
+        || before.nodes.len() != after.nodes.len()
+        || before.nodes.iter().any(|(id, old)| {
+            after.nodes.get(id).is_none_or(|new| {
+                old.kind != new.kind
+                    || old.input_values != new.input_values
+                    || old.params != new.params
+            })
+        });
+    if changed {
+        for node in snarl.nodes_mut() {
+            node.status = None;
+        }
+    }
+}
+
 impl App for OsintApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.apply_events();
+        let graph_before = snapshot(&self.snarl);
         let ctx = ui.ctx().clone();
         let mut run_requests = Vec::new();
         let mut reload = ui.input(|input| input.key_pressed(egui::Key::F5));
@@ -269,6 +288,7 @@ impl App for OsintApp {
         if reload {
             self.reload_scripts();
         }
+        clear_stale_results(&graph_before, &mut self.snarl);
         self.run(run_requests, &ctx);
     }
 
@@ -281,5 +301,42 @@ impl App for OsintApp {
         save(GRAPH_KEY, serde_json::to_string(&self.snarl));
         save(SNARL_STYLE_KEY, serde_json::to_string(&self.snarl_style));
         save(GUI_STYLE_KEY, serde_json::to_string(&self.style));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use {
+        super::*,
+        crate::graph::{GuiNode, bundled_registry, connect},
+        egui::pos2,
+        egui_snarl::{InPinId, OutPinId},
+    };
+
+    #[test]
+    fn disconnecting_an_input_clears_stale_results() {
+        let registry = bundled_registry();
+        let mut snarl = GuiSnarl::new();
+        let source = snarl.insert_node(pos2(0.0, 0.0), GuiNode::new(registry.get("text").unwrap()));
+        let target = snarl.insert_node(
+            pos2(100.0, 0.0),
+            GuiNode::new(registry.get("pagine_bianche").unwrap()),
+        );
+        let from = OutPinId { node: source, output: 0 };
+        let to = InPinId {
+            node: target,
+            input: snarl[target].input_pin(0).unwrap(),
+        };
+        assert!(connect(&registry, &mut snarl, from, to));
+        snarl[target].status = Some(NodeEvent::Finished {
+            outputs: Vec::new(),
+            reports: vec!["old search".to_owned()],
+        });
+        let before = snapshot(&snarl);
+
+        snarl.disconnect(from, to);
+        clear_stale_results(&before, &mut snarl);
+
+        assert!(snarl[target].status.is_none());
     }
 }

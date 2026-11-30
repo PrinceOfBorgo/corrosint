@@ -4,7 +4,8 @@ use {
     super::{
         data::Value,
         node::NodeInstance,
-        port::PortValue,
+        param::ParamDefault,
+        port::{Cardinality, PortValue},
         registry::Registry,
         typing::{GraphView, Pin, TypeChecker, Wire},
     },
@@ -155,12 +156,16 @@ where
     let node_type = registry
         .get(&instance.kind)
         .ok_or_else(|| format!("unknown node kind `{}`", instance.kind))?;
+    let checker = TypeChecker::new(registry, graph);
+    let binding = checker.generic_binding(id);
 
     let mut inputs = Vec::with_capacity(node_type.inputs().len());
     for (port, spec) in node_type.inputs().iter().enumerate() {
         let to = Pin::new(id, port);
+        let sources = graph.sources(to);
+        let linked = !sources.is_empty();
         let mut values = Vec::new();
-        for from in graph.sources(to) {
+        for from in sources {
             if invalid.contains(&Wire { from, to }) {
                 return Err(format!("invalid connection to input `{}`", spec.name));
             }
@@ -172,6 +177,16 @@ where
             let upstream =
                 upstream.ok_or_else(|| format!("missing upstream value for `{}`", spec.name))?;
             values.extend_from_slice(upstream);
+        }
+        if !linked && node_type.input_param(port).is_none() {
+            let default = match spec.ty.cardinality {
+                Cardinality::Optional => None,
+                _ => ParamDefault::for_port(spec.ty, binding).map(ParamDefault::to_value),
+            };
+            let value = instance.input_values.get(spec.name).cloned().or(default);
+            if let Some(value) = value {
+                values.push(value.into_value());
+            }
         }
         inputs.push(values);
     }

@@ -53,6 +53,34 @@ pub enum ParamDefault {
 }
 
 impl ParamDefault {
+    /// Default editor value for a supported concrete input type.
+    pub fn for_type(ty: &TypeInfo) -> Option<Self> {
+        [
+            ParamDefault::Text(""),
+            ParamDefault::Number(0.0),
+            ParamDefault::Integer(0),
+            ParamDefault::Bool(false),
+        ]
+        .into_iter()
+        .find(|default| default.type_info() == ty)
+    }
+
+    /// Default editor value for a port that accepts a supported input type.
+    pub fn for_port(port: PortType, binding: Option<&TypeInfo>) -> Option<Self> {
+        match port.item {
+            ItemType::Concrete(ty) => Self::for_type(ty),
+            ItemType::Capability(capability) => [
+                ParamDefault::Text(""),
+                ParamDefault::Number(0.0),
+                ParamDefault::Integer(0),
+                ParamDefault::Bool(false),
+            ]
+            .into_iter()
+            .find(|default| default.type_info().has_capability(&capability)),
+            ItemType::Generic => binding.and_then(Self::for_type),
+        }
+    }
+
     pub fn to_value(self) -> ParamValue {
         match self {
             ParamDefault::Text(v) => ParamValue::Text(v.to_owned()),

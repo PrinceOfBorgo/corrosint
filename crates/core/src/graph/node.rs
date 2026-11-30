@@ -3,7 +3,7 @@
 use {
     super::{
         data::Value,
-        param::{ParamMap, ParamSpec, ParamValue, Params},
+        param::{ParamDefault, ParamMap, ParamSpec, ParamValue, Params},
         port::{Cardinality, InputSet, ItemType, OutputSet, PortSpec, PortType, PortValue},
     },
     anyhow::{Context as _, Result, bail, ensure},
@@ -358,11 +358,14 @@ impl NodeType {
     }
 }
 
-/// A node placed in a graph: its type and its parameter values. This is what
-/// frontends store and persist.
+/// A node placed in a graph: its type, configured inputs and parameters.
+/// This is what frontends store and persist.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NodeInstance {
     pub kind: String,
+    /// Direct values for supported, unconnected input ports.
+    #[serde(default)]
+    pub input_values: ParamMap,
     #[serde(default)]
     pub params: ParamMap,
 }
@@ -371,6 +374,22 @@ impl NodeInstance {
     pub fn new(node_type: &NodeType) -> Self {
         Self {
             kind: node_type.kind().to_owned(),
+            input_values: node_type
+                .inputs()
+                .iter()
+                .enumerate()
+                .filter_map(|(index, input)| {
+                    if node_type.input_param(index).is_some()
+                        || input.ty.cardinality == Cardinality::Optional
+                    {
+                        return None;
+                    }
+                    Some((
+                        input.name.to_owned(),
+                        ParamDefault::for_port(input.ty, None)?.to_value(),
+                    ))
+                })
+                .collect(),
             params: node_type
                 .params()
                 .iter()

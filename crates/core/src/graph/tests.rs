@@ -265,6 +265,37 @@ async fn wired_parameters_replace_the_node_values() {
 }
 
 #[tokio::test]
+async fn direct_input_values_are_used_until_a_wire_is_connected() {
+    let registry = registry();
+    let mut g = Builder::new(&registry);
+    let upper = g.node(1, "upper");
+    g.graph.nodes.get_mut(&upper).unwrap().input_values.insert(
+        "items".to_owned(),
+        ParamValue::Text("inline".to_owned()),
+    );
+
+    let results = execute(&registry, &g.graph, &[upper], |_, _| {}).await;
+    let output = results[&upper].as_ref().unwrap()[0].values()[0].downcast::<String>();
+    assert_eq!(output, Some(Arc::new(String::from("INLINE"))));
+
+    let text = g.node(2, "text");
+    g.param(text, "value", ParamValue::Text("wired".to_owned()));
+    g.wire((text, 0), (upper, 0));
+    let results = execute(&registry, &g.graph, &[upper], |_, _| {}).await;
+    let output = results[&upper].as_ref().unwrap()[0].values()[0].downcast::<String>();
+    assert_eq!(output, Some(Arc::new(String::from("WIRED"))));
+
+    g.graph.wires.clear();
+    g.graph.nodes.get_mut(&upper).unwrap().input_values.insert(
+        "items".to_owned(),
+        ParamValue::Text(String::new()),
+    );
+    let results = execute(&registry, &g.graph, &[upper], |_, _| {}).await;
+    let output = results[&upper].as_ref().unwrap()[0].values()[0].downcast::<String>();
+    assert_eq!(output, Some(Arc::new(String::new())));
+}
+
+#[tokio::test]
 async fn execution_runs_dependencies_and_propagates_failures() {
     let registry = registry();
     let mut g = Builder::new(&registry);

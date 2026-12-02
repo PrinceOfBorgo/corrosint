@@ -7,9 +7,9 @@ use {
         style::{GuiStyle, contrast_text},
     },
     egui::{
-        CollapsingHeader, Color32, CursorIcon, DragValue, Painter, Pos2, Rect, Response, RichText,
-        ScrollArea, Sense, Shape, Stroke, StrokeKind, Style, TextEdit, Ui, Vec2,
-        emath::TSTransform, epaint::PathShape, pos2, style::ScrollStyle, vec2,
+        CollapsingHeader, Color32, CursorIcon, DragValue, Key, Painter, PointerButton, Pos2, Rect,
+        Response, RichText, ScrollArea, Sense, Shape, Stroke, StrokeKind, Style, TextEdit, Ui,
+        Vec2, emath::TSTransform, epaint::PathShape, pos2, style::ScrollStyle, vec2,
     },
     egui_snarl::{
         InPin, InPinId, NodeId, OutPin, OutPinId,
@@ -131,6 +131,14 @@ struct InputRow {
     field: Option<Rect>,
 }
 
+/// The label of `node` being edited, kept across frames.
+struct Rename {
+    node: NodeId,
+    text: String,
+    /// The text field must take the focus (first frame).
+    focus: bool,
+}
+
 /// Graph view transform, kept across frames so that the displayed one can be
 /// snapped to the pixel grid (crisp text) without losing sub-pixel panning.
 pub struct ViewState {
@@ -145,9 +153,14 @@ pub struct ViewState {
     pub request: Option<ViewRequest>,
     /// Node rects of the last frame, in graph coordinates.
     node_rects: HashMap<NodeId, Rect>,
+    /// Label being edited in a node header.
+    rename: Option<Rename>,
     /// Resize grips drawn last frame, in graph coordinates.
     #[cfg(test)]
     grips: HashMap<NodeId, Rect>,
+    /// Node titles drawn last frame, in graph coordinates.
+    #[cfg(test)]
+    titles: HashMap<NodeId, Rect>,
     /// Inline input editors drawn last frame, in graph coordinates.
     #[cfg(test)]
     fields: HashMap<NodeId, Vec<InputRow>>,
@@ -162,8 +175,11 @@ impl Default for ViewState {
             viewport: Rect::NOTHING,
             request: None,
             node_rects: HashMap::new(),
+            rename: None,
             #[cfg(test)]
             grips: HashMap::new(),
+            #[cfg(test)]
+            titles: HashMap::new(),
             #[cfg(test)]
             fields: HashMap::new(),
         }
@@ -261,6 +277,48 @@ impl<'a> OsintViewer<'a> {
 
     fn node_type(&self, node: &GuiNode) -> Option<&'a Arc<NodeType>> {
         self.registry.get(&node.instance.kind)
+    }
+
+    fn start_rename(&mut self, node: NodeId, snarl: &GuiSnarl) {
+        self.view.rename = Some(Rename {
+            node,
+            text: snarl[node].instance.label.clone().unwrap_or_default(),
+            focus: true,
+        });
+    }
+
+    /// Text field editing the label of `node`: Enter or clicking elsewhere
+    /// applies it, Escape cancels, and an empty label shows the title again.
+    fn rename_ui(&mut self, ui: &mut Ui, node: NodeId, snarl: &mut GuiSnarl) {
+        let hint = match self.node_type(&snarl[node]) {
+            Some(node_type) => node_type.info().title,
+            None => snarl[node].instance.kind.as_str(),
+        };
+        let Some(rename) = &mut self.view.rename else {
+            return;
+        };
+        let response = ui
+            .scope(|ui| {
+                // The header text color is meant for the header, not for the field.
+                ui.visuals_mut().override_text_color = None;
+                ui.add(
+                    TextEdit::singleline(&mut rename.text)
+                        .hint_text(hint)
+                        .margin(TEXT_MARGIN)
+                        .desired_width(DEFAULT_TEXT_WIDTH),
+                )
+            })
+            .inner;
+        if rename.focus {
+            response.request_focus();
+            rename.focus = false;
+        } else if response.lost_focus() {
+            if !ui.input(|input| input.key_pressed(Key::Escape)) {
+                let text = std::mem::take(&mut rename.text);
+                snarl[node].instance.set_label(&text);
+            }
+            self.view.rename = None;
+        }
     }
 
     fn pin(&self, is_input: bool, connected: bool, port: Option<PortType>, color: Color32) -> OsintPin {
@@ -452,9 +510,10 @@ impl SnarlViewer<GuiNode> for OsintViewer<'_> {
     }
 
     fn title(&mut self, node: &GuiNode) -> String {
-        match self.node_type(node) {
-            Some(node_type) => node_type.info().title.to_owned(),
-            None => format!("Unknown ({})", node.instance.kind),
+        match (&node.instance.label, self.node_type(node)) {
+            (Some(label), _) => label.clone(),
+            (None, Some(node_type)) => node_type.info().title.to_owned(),
+            (None, None) => format!("Unknown ({})", node.instance.kind),
         }
     }
 
@@ -489,12 +548,26 @@ impl SnarlViewer<GuiNode> for OsintViewer<'_> {
         if text_color.is_some() {
             ui.visuals_mut().override_text_color = text_color;
         }
+        let renaming = self.view.rename.as_ref().is_some_and(|r| r.node == node);
         ui.horizontal(|ui| {
-            let mut title = RichText::new(title).strong();
-            if let Some(color) = text_color {
-                title = title.color(color);
+            if renaming {
+                self.rename_ui(ui, node, snarl);
+            } else {
+                let mut title = RichText::new(title).strong();
+                if let Some(color) = text_color {
+                    title = title.color(color);
+                }
+                // Not selectable, so that the title drags the node.
+                let response = ui.add(egui::Label::new(title).selectable(false));
+                let double_clicked =
+                    ui.input(|input| input.pointer.button_double_clicked(PointerButton::Primary));
+                // While clicking, only the node frame counts as hovered.
+                if response.contains_pointer() && double_clicked {
+                    self.start_rename(node, snarl);
+                }
+                #[cfg(test)]
+                self.view.titles.insert(node, response.rect);
             }
-            ui.label(title);
             match &snarl[node].status {
                 Some(NodeEvent::Started) => {
                     ui.spinner();
@@ -934,6 +1007,10 @@ impl SnarlViewer<GuiNode> for OsintViewer<'_> {
             self.run_requests.push(node);
             ui.close();
         }
+        if ui.button("Rename…").clicked() {
+            self.start_rename(node, snarl);
+            ui.close();
+        }
         if ui.button("Remove").clicked() {
             snarl.remove_node(node);
             prune(self.registry, snarl);
@@ -1093,12 +1170,35 @@ mod tests {
             shown * self.view.grips[&node].center()
         }
 
+        fn title_on_screen(&self, node: NodeId) -> Pos2 {
+            let (shown, _) = self.view.last.expect("a frame was shown");
+            shown * self.view.titles[&node].center()
+        }
+
         fn field(&self, node: NodeId, name: &str) -> Rect {
             self.view.fields[&node]
                 .iter()
                 .find(|row| row.name == name)
                 .and_then(|row| row.field)
                 .unwrap_or_else(|| panic!("no editor for `{name}` on {node:?}"))
+        }
+
+        fn key(&mut self, key: Key) {
+            self.frame(vec![Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }]);
+        }
+
+        fn double_click(&mut self, pos: Pos2) {
+            self.frame(vec![Event::PointerMoved(pos)]);
+            for _ in 0..2 {
+                self.press(pos, true);
+                self.press(pos, false);
+            }
         }
 
         fn press(&mut self, pos: Pos2, pressed: bool) {
@@ -1357,6 +1457,55 @@ mod tests {
             );
         }
         h.press(start + step * 8.0, false);
+    }
+
+    #[test]
+    fn double_clicking_the_title_renames_the_node() {
+        let mut h = Harness::new();
+        let text = h.registry.get("text").unwrap();
+        let id = h.snarl.insert_node(pos2(100.0, 100.0), GuiNode::new(text));
+        for _ in 0..3 {
+            h.frame(vec![]);
+        }
+
+        h.double_click(h.title_on_screen(id));
+        h.frame(vec![]);
+        h.frame(vec![Event::Text("Name".into())]);
+        h.key(Key::Enter);
+        h.frame(vec![]);
+        assert_eq!(h.snarl[id].instance.label.as_deref(), Some("Name"));
+        assert!(h.view.rename.is_none());
+
+        // Escape keeps the previous label.
+        h.double_click(h.title_on_screen(id));
+        h.frame(vec![]);
+        h.frame(vec![Event::Text("Other".into())]);
+        h.key(Key::Escape);
+        h.frame(vec![]);
+        assert_eq!(h.snarl[id].instance.label.as_deref(), Some("Name"));
+        assert!(h.view.rename.is_none());
+    }
+
+    #[test]
+    fn dragging_the_title_moves_the_node() {
+        let mut h = Harness::new();
+        let text = h.registry.get("text").unwrap();
+        let id = h.snarl.insert_node(pos2(100.0, 100.0), GuiNode::new(text));
+        for _ in 0..3 {
+            h.frame(vec![]);
+        }
+        let start_pos = h.snarl.get_node_info(id).unwrap().pos;
+
+        let start = h.title_on_screen(id);
+        h.frame(vec![Event::PointerMoved(start)]);
+        h.press(start, true);
+        for step in 1..=10 {
+            h.frame(vec![Event::PointerMoved(start + vec2(8.0, 5.0) * step as f32)]);
+        }
+        h.press(start + vec2(80.0, 50.0), false);
+
+        let moved = h.snarl.get_node_info(id).unwrap().pos - start_pos;
+        assert!(moved.length() > 40.0, "the node moved by {moved:?}");
     }
 
     #[test]

@@ -309,6 +309,7 @@ async fn execution_runs_dependencies_and_propagates_failures() {
     g.param(world, "value", ParamValue::Text("world".into()));
     g.param(last, "index", ParamValue::Integer(-1));
     g.param(missing, "index", ParamValue::Integer(5));
+    g.graph.nodes.get_mut(&missing).unwrap().set_label("  Sixth item ");
     g.wire((hello, 0), (upper, 0));
     g.wire((world, 0), (upper, 0));
     g.wire((upper, 0), (last, 0));
@@ -324,7 +325,10 @@ async fn execution_runs_dependencies_and_propagates_failures() {
     let selected = results[&last].as_ref().unwrap()[0].values()[0].downcast::<String>();
     assert_eq!(selected, Some(Arc::new(String::from("WORLD"))));
     assert!(results[&missing].as_ref().unwrap_err().contains("out of range"));
-    assert!(results[&after_missing].as_ref().unwrap_err().contains("upstream"));
+    assert_eq!(
+        results[&after_missing].as_ref().unwrap_err(),
+        "upstream `Sixth item` of `items` failed"
+    );
 
     let upper_reports = events.iter().find_map(|(id, event)| match event {
         NodeEvent::Finished { reports, outputs } if *id == upper => Some((reports, outputs)),

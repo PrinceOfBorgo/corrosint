@@ -5,6 +5,7 @@ use {
         data::Value,
         param::{ParamDefault, ParamMap, ParamSpec, ParamValue, Params},
         port::{Cardinality, InputSet, ItemType, OutputSet, PortSpec, PortType, PortValue},
+        registry::Registry,
     },
     anyhow::{Context as _, Result, bail, ensure},
     serde::{Deserialize, Serialize},
@@ -358,7 +359,7 @@ impl NodeType {
     }
 }
 
-/// A node placed in a graph: its type, configured inputs and parameters.
+/// A node placed in a graph: its type, configured inputs, parameters and label.
 /// This is what frontends store and persist.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NodeInstance {
@@ -368,6 +369,10 @@ pub struct NodeInstance {
     pub input_values: ParamMap,
     #[serde(default)]
     pub params: ParamMap,
+    /// Name given by the user, shown instead of the title of the node type.
+    /// Never empty: see [`NodeInstance::set_label`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 impl NodeInstance {
@@ -395,6 +400,22 @@ impl NodeInstance {
                 .iter()
                 .map(|spec| (spec.name.to_owned(), spec.default.to_value()))
                 .collect(),
+            label: None,
+        }
+    }
+
+    /// Sets the label, trimmed; a blank one removes it.
+    pub fn set_label(&mut self, label: &str) {
+        let label = label.trim();
+        self.label = (!label.is_empty()).then(|| label.to_owned());
+    }
+
+    /// The label, or else the title of the node type, or else its kind.
+    pub fn name<'a>(&'a self, registry: &'a Registry) -> &'a str {
+        match (&self.label, registry.get(&self.kind)) {
+            (Some(label), _) => label,
+            (None, Some(node_type)) => node_type.info().title,
+            (None, None) => &self.kind,
         }
     }
 }

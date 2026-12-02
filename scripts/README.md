@@ -21,7 +21,8 @@ the changes.
 fn node() {
     #{
         kind: "pagine_bianche",           // stable id, saved in graphs: never change it
-        title: "Pagine Bianche",          // defaults to `kind`
+        title: "Pagine Bianche",          // defaults to `kind`; users can rename each node in a graph
+                                          // (the label is not visible to the script)
         category: "Search",               // node menu; defaults to "General"
         description: "Shown as a tooltip.",
         inputs: ["name: Text", "location: Text"],

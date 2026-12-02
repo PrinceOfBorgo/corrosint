@@ -18,6 +18,8 @@ pub fn example_graph(registry: &Registry) -> Result<GuiSnarl> {
 
     let name = b.node("text", 0.0, 0.0, &[("value", text(""))])?;
     let location = b.node("text", 0.0, 140.0, &[("value", text(""))])?;
+    b.snarl[name].instance.set_label("Name");
+    b.snarl[location].instance.set_label("Location");
     let client = b.node("google_client", 0.0, 300.0, &[])?;
     let people = b.node("pagine_bianche", 300.0, 40.0, &[])?;
     let log_people = b.node("log", 600.0, -120.0, &[])?;

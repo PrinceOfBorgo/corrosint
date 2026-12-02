@@ -98,7 +98,7 @@ async fn main() -> Result<()> {
             if let NodeEvent::Failed(error) = event {
                 // Failures propagate downstream: only report where they start.
                 if !error.starts_with("upstream") {
-                    eprintln!("{}: {error}", b.graph.nodes[&id].kind);
+                    eprintln!("{}: {error}", b.graph.nodes[&id].name(registry));
                 }
             }
         })

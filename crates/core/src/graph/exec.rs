@@ -171,7 +171,13 @@ where
             }
             let upstream = match results.get(&from.node) {
                 Some(Ok(outputs)) => outputs.get(from.port).map(PortValue::values),
-                Some(Err(_)) => return Err(format!("upstream of `{}` failed", spec.name)),
+                Some(Err(_)) => {
+                    let name = graph
+                        .nodes
+                        .get(&from.node)
+                        .map_or("?", |n| n.name(registry));
+                    return Err(format!("upstream `{name}` of `{}` failed", spec.name));
+                }
                 None => None,
             };
             let upstream =

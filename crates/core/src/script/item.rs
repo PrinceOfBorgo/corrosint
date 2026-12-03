@@ -2,8 +2,8 @@
 
 use {
     super::{ScriptResult, record::Record},
-    crate::{Address, TryToLatLng, graph::Value},
-    rhai::{Dynamic, Engine, Map},
+    crate::{Address, Phone, TryToLatLng, graph::Value},
+    rhai::{Array, Dynamic, Engine, Map},
 };
 
 /// A graph value seen by a script. It keeps its type, so that it can be
@@ -13,6 +13,7 @@ use {
 /// * `${item}` / `item.to_string()`: its text (`Display`);
 /// * `item.address()`: its address (`Address`);
 /// * `item.position()`: `#{ lat, lng }` or `()` (`Position`);
+/// * `item.phones()`: array of phone numbers (`Phone`);
 /// * `item.type_name()`: the name of its type;
 /// * `item.field` / `item["field"]` / `item.fields()`: fields of a record.
 #[derive(Clone)]
@@ -70,6 +71,13 @@ pub(super) fn register(engine: &mut Engine) {
                 }
                 None => Dynamic::UNIT,
             })
+        })
+        .register_fn("phones", |item: &mut Item| -> ScriptResult<Array> {
+            let phones = item
+                .0
+                .view::<dyn Phone>()
+                .ok_or_else(|| item.missing("Phone"))?;
+            Ok(phones.phones().iter().cloned().map(Dynamic::from).collect())
         })
         .register_fn("fields", |item: &mut Item| item.fields())
         .register_indexer_get(|item: &mut Item, name: &str| -> ScriptResult<Dynamic> {

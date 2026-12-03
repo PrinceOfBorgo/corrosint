@@ -3,11 +3,11 @@
 use {
     super::declaration::{Fields, is_builtin_type},
     crate::{
-        Address, LatLng, TryToLatLng,
+        Address, LatLng, Phone, TryToLatLng,
         graph::{CapabilityImpl, TypeInfo, Value},
     },
     anyhow::{Context as _, Result, anyhow, bail, ensure},
-    rhai::{AST, Dynamic, Engine, FnPtr, Map},
+    rhai::{AST, Array, Dynamic, Engine, FnPtr, Map},
     std::{fmt, sync::Arc},
 };
 
@@ -21,6 +21,7 @@ pub(super) struct Record {
     display: Option<String>,
     address: Option<String>,
     position: Option<LatLng>,
+    phones: Vec<String>,
 }
 
 impl fmt::Display for Record {
@@ -41,9 +42,16 @@ impl TryToLatLng for Record {
     }
 }
 
+impl Phone for Record {
+    fn phones(&self) -> &[String] {
+        &self.phones
+    }
+}
+
 /// A record type, declared in `types()` as
-/// `#{ name: "..", display: |r| .., address: |r| .., position: |r| .. }`.
-/// Each function is optional and gives the type the matching capability.
+/// `#{ name: "..", display: |r| .., address: |r| .., position: |r| .., phones: |r| .. }`.
+/// Each function is optional and gives the type the matching capability
+/// (`phones` gives `Phone`).
 pub(super) struct RecordType {
     info: &'static TypeInfo,
     /// Script declaring the type, where its functions live.
@@ -51,6 +59,7 @@ pub(super) struct RecordType {
     display: Option<FnPtr>,
     address: Option<FnPtr>,
     position: Option<FnPtr>,
+    phones: Option<FnPtr>,
 }
 
 impl RecordType {
@@ -78,6 +87,7 @@ impl RecordType {
         let display = function("display")?;
         let address = function("address")?;
         let position = function("position")?;
+        let phones = function("phones")?;
         fields.finish()?;
 
         let mut capabilities = Vec::new();
@@ -96,6 +106,11 @@ impl RecordType {
                 value.downcast_ref::<Record>().expect(CAST)
             }));
         }
+        if phones.is_some() {
+            capabilities.push(CapabilityImpl::new::<dyn Phone>(|value| {
+                value.downcast_ref::<Record>().expect(CAST)
+            }));
+        }
 
         Ok(Self {
             info: TypeInfo::named::<Record>(&name, capabilities),
@@ -103,6 +118,7 @@ impl RecordType {
             display,
             address,
             position,
+            phones,
         })
     }
 
@@ -135,12 +151,18 @@ impl RecordType {
             Some(function) => position(call(function, "position")?)
                 .with_context(|| format!("`position` of `{}`", self.name()))?,
         };
+        let phones = match &self.phones {
+            None => Vec::new(),
+            Some(function) => phones(call(function, "phones")?)
+                .with_context(|| format!("`phones` of `{}`", self.name()))?,
+        };
 
         let record = Record {
             fields,
             display,
             address,
             position,
+            phones,
         };
         Ok(Value::with_type(record, self.info))
     }
@@ -154,6 +176,34 @@ fn to_text(value: Dynamic) -> String {
     } else {
         value.to_string()
     }
+}
+
+/// A phone number, an array of them, or `()` for none. Blank numbers are
+/// dropped.
+fn phones(value: Dynamic) -> Result<Vec<String>> {
+    let numbers = if value.is_unit() {
+        Array::new()
+    } else if value.is_array() {
+        value.cast::<Array>()
+    } else if value.is_string() {
+        vec![value]
+    } else {
+        bail!(
+            "expected a phone number, an array of them or `()`, got `{}`",
+            value.type_name()
+        );
+    };
+    let mut phones = Vec::new();
+    for number in numbers {
+        let ty = number.type_name();
+        let number = number
+            .into_string()
+            .map_err(|_| anyhow!("phone numbers must be strings, not `{ty}`"))?;
+        if !number.trim().is_empty() {
+            phones.push(number);
+        }
+    }
+    Ok(phones)
 }
 
 /// `#{ lat: .., lng: .. }`, or `()` for no position.

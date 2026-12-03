@@ -53,8 +53,9 @@ Ports are declared as `"name: Type"`:
 
 - a built-in type: `Text`, `Integer`, `Float` or `Bool`;
 - a record type declared in any script (see below);
-- `impl Display`, `impl Address` or `impl Position`, meaning any type with
-  that capability (inputs only);
+- `impl Display`, `impl Address`, `impl Position` or `impl Phone`, meaning
+  any type with that capability (inputs only). `Text` provides `Display`,
+  `Address` and `Phone` (the text is the address, or the phone number);
 - `T`, the node's type variable. Outputs of type `T` get the type of the
   values connected to the `T` inputs, and must return those input items.
 
@@ -92,16 +93,17 @@ fn types() {
             display: |r| r.name + "\n\t" + r.street,
             address: |r| r.street,          // optional
             position: |r| r.position,       // optional: #{ lat, lng } or ()
+            phones: |r| r.phones,           // optional: a number, an array of numbers, or ()
         },
     ]
 }
 ```
 
 Each function is optional. If present, it gives the type the matching
-capability: `Display` (shown in the GUI and accepted by Log), `Address` or
-`Position`. The functions receive the map of fields returned by `run`, and
-are evaluated when the value is produced. Type names must be unique across
-all scripts.
+capability: `Display` (shown in the GUI and accepted by Log), `Address`,
+`Position` or `Phone` (given by `phones`; blank numbers are dropped). The
+functions receive the map of fields returned by `run`, and are evaluated
+when the value is produced. Type names must be unique across all scripts.
 
 ## Items
 
@@ -112,6 +114,7 @@ Values received through inputs that are not of a built-in type:
 | `` `${item}` ``, `item.to_string()` | text (`Display`)                       |
 | `item.address()`                    | address (`Address`)                    |
 | `item.position()`                   | `#{ lat, lng }` or `()` (`Position`)   |
+| `item.phones()`                     | array of phone numbers (`Phone`)       |
 | `item.type_name()`                  | name of its type                       |
 | `item.field`, `item["field"]`       | a field of a record (error if missing) |
 | `item.fields()`                     | all the fields of a record, as a map   |

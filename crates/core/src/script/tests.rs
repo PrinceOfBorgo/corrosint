@@ -482,3 +482,48 @@ fn pagine_bianche_finds_the_next_page() {
         "https://www.paginebianche.it/persone?qs=rossi&dv=roma&p=2"
     );
 }
+
+const CONTACTS: &str = r#"
+fn types() {
+    [#{ name: "Contact", display: |r| r.name, phones: |r| r.numbers }]
+}
+
+fn node() {
+    #{ kind: "contacts", inputs: ["names: [Text]"], outputs: ["contacts: [Contact]"] }
+}
+
+fn run(names) {
+    names.map(|n| #{ name: n, numbers: if n == "a" { ["1", " ", "2"] } else { "3" } })
+}
+"#;
+
+const DIAL: &str = r#"
+fn node() {
+    #{ kind: "dial", inputs: ["phones: [impl Phone]"], outputs: ["numbers: [Text]"] }
+}
+
+fn run(phones) {
+    let numbers = [];
+    for item in phones {
+        numbers += item.phones();
+    }
+    numbers
+}
+"#;
+
+#[tokio::test]
+async fn texts_and_records_provide_phone_numbers() {
+    let dir = TempScripts::new(&[
+        ("names.rhai", NAMES),
+        ("contacts.rhai", CONTACTS),
+        ("dial.rhai", DIAL),
+    ]);
+    let scripts = dir.load();
+    assert!(scripts.errors().is_empty(), "{:#?}", scripts.errors());
+    let registry = scripts.registry();
+
+    let from_records = run_chain(registry, &["names", "contacts", "dial"]).await;
+    assert_eq!(texts(&from_records, 0), ["1", "2", "3"]);
+    let from_texts = run_chain(registry, &["names", "dial"]).await;
+    assert_eq!(texts(&from_texts, 0), ["a", "b"]);
+}

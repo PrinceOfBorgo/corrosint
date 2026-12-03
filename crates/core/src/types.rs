@@ -4,9 +4,12 @@
 //! Record types produced by scripts are declared in the scripts themselves
 //! (see [`crate::script`]).
 
-use {crate::Address, crate::data_type, std::fmt::Display};
+use {
+    crate::{Address, Phone, data_type},
+    std::fmt::Display,
+};
 
-data_type!(String => "Text": dyn Display, dyn Address);
+data_type!(String => "Text": dyn Display, dyn Address, dyn Phone);
 data_type!(i64 => "Integer": dyn Display);
 data_type!(f64 => "Float": dyn Display);
 data_type!(bool => "Bool": dyn Display);

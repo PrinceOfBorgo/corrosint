@@ -6,7 +6,7 @@ use {
         record::RecordType,
     },
     crate::{
-        Address, TryToLatLng,
+        Address, Phone, TryToLatLng,
         graph::{
             CapabilityInfo, Cardinality, ItemType, NodeInfo, ParamDefault, ParamSpec, PortType,
             TypeInfo,
@@ -62,7 +62,8 @@ fn capability(name: &str) -> Result<CapabilityInfo> {
         "Display" => CapabilityInfo::of::<dyn Display>(),
         "Address" => CapabilityInfo::of::<dyn Address>(),
         "Position" => CapabilityInfo::of::<dyn TryToLatLng>(),
-        _ => bail!("unknown capability `{name}` (expected Display, Address or Position)"),
+        "Phone" => CapabilityInfo::of::<dyn Phone>(),
+        _ => bail!("unknown capability `{name}` (expected Display, Address, Position or Phone)"),
     })
 }
 

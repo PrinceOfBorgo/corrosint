@@ -4,4 +4,4 @@ pub mod script;
 mod traits;
 mod types;
 
-pub use traits::{Address, LatLng, TryToLatLng};
+pub use traits::{Address, LatLng, Phone, TryToLatLng};

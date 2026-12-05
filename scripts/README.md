@@ -25,15 +25,18 @@ fn node() {
                                           // (the label is not visible to the script)
         category: "Search",               // node menu; defaults to "General"
         description: "Shown as a tooltip.",
-        inputs: ["name: Text", "location: Text"],
+        inputs: ["query: Text", "location: Option<Text>"],
         outputs: ["results: [Pagine Bianche result]"],
-        params: [#{ name: "max_results", value: 200 }],
+        params: [
+            #{ name: "mode", value: "people", choices: ["people", "businesses", "phone", "address"] },
+            #{ name: "max_results", value: 200 },
+        ],
     }
 }
 
 // One argument per input, in order.
-fn run(name, location) {
-    let max_results = param("max_results");
+fn run(query, location) {
+    let mode = param("mode");
     // ...
     results
 }
@@ -63,12 +66,15 @@ Ports are declared as `"name: Type"`:
 
 `#{ name: "...", value: ..., secret: false }`. The type of `value` sets the
 type of the parameter (`Text`, `Integer`, `Float` or `Bool`) and the editor
-the GUI shows. `secret: true` hides the text, for example for API keys. Read
-parameters with `param("name")`.
+the GUI shows. `secret: true` hides the text, for example for API keys.
+`choices: ["a", "b"]` restricts a text parameter to those values, shown as a
+drop-down list; `value` must be one of them. Read parameters with
+`param("name")`.
 
 Every parameter is also an optional input of the node, of its type, after the
 declared inputs. A value arriving there replaces the one set in the node, and
-is what `param` returns. Parameters and inputs can't share a name.
+is what `param` returns (the node fails if it is not one of the `choices`).
+Parameters and inputs can't share a name.
 
 ### Inputs and outputs
 
@@ -104,6 +110,9 @@ capability: `Display` (shown in the GUI and accepted by Log), `Address`,
 `Position` or `Phone` (given by `phones`; blank numbers are dropped). The
 functions receive the map of fields returned by `run`, and are evaluated
 when the value is produced. Type names must be unique across all scripts.
+
+Scripts can share code through libraries: for example, the Pagine Bianche and
+Pagine Gialle nodes parse their result pages with `search/pagine.rhai`.
 
 ## Items
 

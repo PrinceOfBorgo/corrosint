@@ -353,6 +353,12 @@ impl NodeType {
                     value.type_info().name()
                 )
             })?;
+            ensure!(
+                spec.allows(&param),
+                "parameter `{}`: {param:?} is not one of {:?}",
+                spec.name,
+                spec.choices
+            );
             params.insert(spec.name.to_owned(), param);
         }
         Ok((inputs, Params::new(self.info.params, params)))

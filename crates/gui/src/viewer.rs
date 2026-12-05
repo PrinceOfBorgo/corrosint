@@ -451,10 +451,27 @@ fn param_editor(ui: &mut Ui, spec: &ParamSpec, params: &mut ParamMap, resized: b
     let value = params
         .entry(spec.name.to_owned())
         .or_insert_with(|| default.clone());
-    if std::mem::discriminant(value) != std::mem::discriminant(&default) {
+    if !spec.allows(value) {
         *value = default;
     }
     match value {
+        ParamValue::Text(text) if !spec.choices.is_empty() => {
+            let mut changed = false;
+            let mut response = egui::ComboBox::from_id_salt(spec.name)
+                .selected_text(text.as_str())
+                .show_ui(ui, |ui| {
+                    for &choice in spec.choices {
+                        changed |= ui
+                            .selectable_value(text, choice.to_owned(), choice)
+                            .changed();
+                    }
+                })
+                .response;
+            if changed {
+                response.mark_changed();
+            }
+            response
+        }
         ParamValue::Text(text) => {
             let margin = TEXT_MARGIN.x * 2.0;
             let shown = if spec.secret { "" } else { text.as_str() };
@@ -1369,7 +1386,7 @@ mod tests {
         let text = h.registry.get("text").unwrap();
         let integer = h.registry.get("integer").unwrap();
         let pagine = Arc::clone(h.registry.get("pagine_bianche").unwrap());
-        let max_results = pagine.param_input(0);
+        let max_results = pagine.param_input(1);
         let text_node = h.snarl.insert_node(pos2(100.0, 100.0), GuiNode::new(text));
         let integer_node = h.snarl.insert_node(pos2(500.0, 100.0), GuiNode::new(integer));
         let target = h.snarl.insert_node(pos2(100.0, 300.0), GuiNode::new(&pagine));
@@ -1380,7 +1397,7 @@ mod tests {
         let rows = &h.view.fields[&target];
         assert_eq!(
             rows.iter().map(|row| row.name).collect::<Vec<_>>(),
-            ["name", "location", "max_results"]
+            ["query", "location", "mode", "max_results"]
         );
         assert!(rows.iter().all(|row| row.field.is_some()));
         let label_x = rows[0].label.left();
@@ -1420,7 +1437,7 @@ mod tests {
         }
 
         let rows = &h.view.fields[&target];
-        assert!(rows.iter().find(|row| row.name == "name").unwrap().field.is_none());
+        assert!(rows.iter().find(|row| row.name == "query").unwrap().field.is_none());
         assert!(rows.iter().find(|row| row.name == "location").unwrap().field.is_some());
         assert!(
             rows.iter()

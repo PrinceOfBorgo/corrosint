@@ -87,7 +87,7 @@ async fn main() -> Result<()> {
         let locator = b.node("address_locator", &[])?;
         let log = b.node("log", &[])?;
         let plot = b.node("plot_markers", &[])?;
-        b.wire(name, "text", people, "name")?;
+        b.wire(name, "text", people, "query")?;
         b.wire(location, "text", people, "location")?;
         b.wire(client, "client", locator, "client")?;
         b.wire(people, "results", locator, "addresses")?;

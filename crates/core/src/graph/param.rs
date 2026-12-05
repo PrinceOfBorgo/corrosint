@@ -116,6 +116,9 @@ pub struct ParamSpec {
     pub default: ParamDefault,
     /// Hint for editors to mask the value (e.g. API keys).
     pub secret: bool,
+    /// The allowed values of a text parameter, which editors offer as a
+    /// list; empty for free text. The default must be one of them.
+    pub choices: &'static [&'static str],
 }
 
 impl ParamSpec {
@@ -140,11 +143,29 @@ impl ParamSpec {
         self
     }
 
+    /// Restricts a text parameter to `choices`.
+    pub const fn choices(mut self, choices: &'static [&'static str]) -> Self {
+        self.choices = choices;
+        self
+    }
+
+    /// Whether `value` is allowed: of the parameter's type and, for a
+    /// parameter with choices, one of them.
+    pub fn allows(&self, value: &ParamValue) -> bool {
+        match value {
+            ParamValue::Text(text) if !self.choices.is_empty() => {
+                self.choices.contains(&text.as_str())
+            }
+            value => std::mem::discriminant(value) == std::mem::discriminant(&self.default.to_value()),
+        }
+    }
+
     const fn new(name: &'static str, default: ParamDefault) -> Self {
         Self {
             name,
             default,
             secret: false,
+            choices: &[],
         }
     }
 }
@@ -168,15 +189,15 @@ impl Params {
         self.specs
     }
 
+    /// The value of the parameter, or its default if unset or not allowed
+    /// (e.g. saved before the parameter changed).
     pub fn get(&self, name: &str) -> Option<ParamValue> {
         let spec = self.specs.iter().find(|spec| spec.name == name);
         debug_assert!(spec.is_some(), "undeclared parameter `{name}`");
-        let default = spec?.default.to_value();
+        let spec = spec?;
         match self.values.get(name) {
-            Some(value) if std::mem::discriminant(value) == std::mem::discriminant(&default) => {
-                Some(value.clone())
-            }
-            _ => Some(default),
+            Some(value) if spec.allows(value) => Some(value.clone()),
+            _ => Some(spec.default.to_value()),
         }
     }
 

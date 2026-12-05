@@ -37,7 +37,7 @@ pub fn example_graph(registry: &Registry) -> Result<GuiSnarl> {
     )?;
     let log_localities = b.node("log", 1500.0, 260.0, &[])?;
 
-    b.wire(name, "text", people, "name")?;
+    b.wire(name, "text", people, "query")?;
     b.wire(location, "text", people, "location")?;
     b.wire(people, "results", log_people, "items")?;
     b.wire(client, "client", locator, "client")?;

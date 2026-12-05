@@ -1,8 +1,8 @@
 use {
     super::{Scripts, bundled_dir, host, record::RecordType},
     crate::{
-        Address,
-        graph::{Graph, NodeResult, Pin, Registry, Wire, execute},
+        Address, Phone,
+        graph::{Graph, NodeResult, ParamValue, Pin, Registry, Wire, execute},
     },
     rhai::{AST, Array, Dynamic, Engine, Map, Scope},
     std::{
@@ -92,6 +92,7 @@ fn bundled_scripts_load_without_errors() {
             "localities",
             "log",
             "pagine_bianche",
+            "pagine_gialle",
             "plot_markers",
             "select",
             "text",
@@ -270,6 +271,10 @@ fn broken_scripts_are_reported_and_the_others_still_load() {
             "clash.rhai",
             r#"fn node() { #{ kind: "p", inputs: ["x: Text"], params: [#{ name: "x", value: 1 }] } } fn run(x) {}"#,
         ),
+        (
+            "bad_choice.rhai",
+            r#"fn node() { #{ kind: "b", params: [#{ name: "m", value: "z", choices: ["a"] }] } } fn run() {}"#,
+        ),
         ("library.rhai", "fn helper() { 1 }"),
     ]);
     let scripts = dir.load();
@@ -293,7 +298,8 @@ fn broken_scripts_are_reported_and_the_others_still_load() {
     assert!(error("twice.rhai").contains("registered twice"));
     assert!(error("capability_output.rhai").contains("concrete or generic"));
     assert!(error("clash.rhai").contains("same name as an input"));
-    assert_eq!(scripts.errors().len(), 7, "libraries are not errors");
+    assert!(error("bad_choice.rhai").contains("must be one of its `choices`"));
+    assert_eq!(scripts.errors().len(), 8, "libraries are not errors");
 }
 
 #[test]
@@ -399,17 +405,35 @@ fn field(item: &Map, name: &str) -> String {
     item[name].to_string()
 }
 
+const BUSINESS: &str = r#"
+    <div class="search-itm card-listing card-listing--element" data-id="2">
+      <div class="search-itm__info"><div><a href="https://www.paginebianche.it/scheda/campi-bisenzio/farmacia-rossi_1">
+        <div class="search-itm__header"><h2 class="search-itm__rag">
+          <!-- title_with_icon --> Farmacia <span class="word-with-icon">Rossi<span class="icon-check"></span></span>
+        </h2></div>
+        <div class="search-itm__category" data-tr="listing-search-itm-cat">
+          Farmacie
+        </div>
+        <div class="search-itm__adr"><div>Via Santo Stefano, 2 - 50013 Campi Bisenzio (FI)</div></div>
+      </a></div></div>
+      <ul><li><span class="list-menu-item__inner search-itm__phone-item">055 8954322</span></li></ul>
+    </div>"#;
+
+/// The library parsing the result pages of both sites.
+const PAGINE: &str = "search/pagine.rhai";
+
 #[test]
 fn pagine_bianche_parses_search_results() {
-    let (engine, ast) = bundled_script("search/pagine_bianche.rhai");
+    let (engine, ast) = bundled_script(PAGINE);
     let html = format!(
-        r#"<html><body>{ITEM}<div class="search-itm"><h2 class="search-itm__rag">BIANCHI ANNA</h2></div></body></html>"#
+        r#"<html><body>{ITEM}<div class="search-itm"><h2 class="search-itm__rag">BIANCHI ANNA</h2></div>{BUSINESS}</body></html>"#
     );
     let (items, next) = parse_page(&engine, &ast, &html);
 
-    assert_eq!(items.len(), 2);
+    assert_eq!(items.len(), 3);
     assert!(next.is_unit(), "last page");
     assert_eq!(field(&items[0], "name"), "ROSSI MARIO");
+    assert_eq!(field(&items[0], "category"), "");
     assert_eq!(field(&items[0], "address"), "VIA ROMA, 1 - 00100 ROMA (RM)");
     assert_eq!(
         items[0]["phones"]
@@ -425,8 +449,11 @@ fn pagine_bianche_parses_search_results() {
     assert_eq!(field(&items[1], "name"), "BIANCHI ANNA");
     assert_eq!(field(&items[1], "address"), "");
     assert!(items[1]["url"].is_unit());
+    assert_eq!(field(&items[2], "name"), "Farmacia Rossi");
+    assert_eq!(field(&items[2], "category"), "Farmacie");
 
     // The record type computes the capabilities from the fields.
+    let (engine, ast) = bundled_script("search/pagine_bianche.rhai");
     let types: Array = engine
         .call_fn(&mut Scope::new(), &ast, "types", ())
         .unwrap();
@@ -440,13 +467,23 @@ fn pagine_bianche_parses_search_results() {
         first.view::<dyn Address>().unwrap().address(),
         "VIA ROMA, 1 - 00100 ROMA (RM)"
     );
+    assert_eq!(
+        first.view::<dyn Phone>().unwrap().phones(),
+        ["06 1234567", "333 7654321"]
+    );
     let second = result_type.make(&engine, items[1].clone()).unwrap();
     assert_eq!(second.display().unwrap(), "BIANCHI ANNA\n\t");
+    assert!(second.view::<dyn Phone>().unwrap().phones().is_empty());
+    let business = result_type.make(&engine, items[2].clone()).unwrap();
+    assert_eq!(
+        business.display().unwrap(),
+        "Farmacia Rossi\n\tFarmacie\n\tVia Santo Stefano, 2 - 50013 Campi Bisenzio (FI)\n\t055 8954322"
+    );
 }
 
 #[test]
 fn pagine_bianche_ignores_pages_without_results() {
-    let (engine, ast) = bundled_script("search/pagine_bianche.rhai");
+    let (engine, ast) = bundled_script(PAGINE);
     let (items, next) = parse_page(
         &engine,
         &ast,
@@ -458,7 +495,7 @@ fn pagine_bianche_ignores_pages_without_results() {
 
 #[test]
 fn pagine_bianche_finds_the_next_page() {
-    let (engine, ast) = bundled_script("search/pagine_bianche.rhai");
+    let (engine, ast) = bundled_script(PAGINE);
     // As served by the site, with HTML entities in the attribute.
     let html = format!(
         r#"<html><body>{ITEM}
@@ -480,6 +517,65 @@ fn pagine_bianche_finds_the_next_page() {
     assert_eq!(
         next,
         "https://www.paginebianche.it/persone?qs=rossi&dv=roma&p=2"
+    );
+}
+
+#[test]
+fn pagine_bianche_builds_search_urls() {
+    let (engine, ast) = bundled_script("search/pagine_bianche.rhai");
+    let url = |mode: &str, query: &str, location: &str| {
+        engine.call_fn::<String>(
+            &mut Scope::new(),
+            &ast,
+            "search_url",
+            (mode.to_owned(), query.to_owned(), location.to_owned()),
+        )
+    };
+    assert_eq!(
+        url("people", "rossi", "Campi Bisenzio (FI)").unwrap(),
+        "/persone?qs=rossi&dv=Campi%20Bisenzio%20%28FI%29"
+    );
+    assert_eq!(
+        url("businesses", "rossi", "").unwrap(),
+        "/aziende?qs=rossi&dv="
+    );
+    // The location only applies to name searches.
+    assert_eq!(
+        url("phone", " 055 8954322 ", "Roma").unwrap(),
+        "/cerca-da-numero?qs=055%208954322"
+    );
+    assert_eq!(
+        url("address", "Via Santo Stefano, 2", "Roma").unwrap(),
+        "/cerca-da-indirizzo?dv=Via%20Santo%20Stefano%2C%202"
+    );
+    assert!(url("phone", " ", "").is_err());
+}
+
+#[test]
+fn pagine_gialle_builds_search_urls() {
+    let (engine, ast) = bundled_script("search/pagine_gialle.rhai");
+    let url = |what: &str, location: &str| {
+        engine.call_fn::<String>(
+            &mut Scope::new(),
+            &ast,
+            "search_url",
+            (what.to_owned(), location.to_owned()),
+        )
+    };
+    assert_eq!(
+        url("rossi", "Campi Bisenzio (FI)").unwrap(),
+        "/ricerca/rossi/Campi%20Bisenzio%20%28FI%29"
+    );
+    assert_eq!(url(" pizzeria ", " ").unwrap(), "/ricerca/pizzeria");
+    assert!(url("", "Roma").is_err());
+
+    // The site serves its next page URLs with raw spaces.
+    let next: String = engine
+        .eval(r#"url_join("https://www.paginegialle.it", "/ricerca/rossi/Campi Bisenzio (FI)/p-2")"#)
+        .unwrap();
+    assert_eq!(
+        next,
+        "https://www.paginegialle.it/ricerca/rossi/Campi%20Bisenzio%20(FI)/p-2"
     );
 }
 
@@ -526,4 +622,52 @@ async fn texts_and_records_provide_phone_numbers() {
     assert_eq!(texts(&from_records, 0), ["1", "2", "3"]);
     let from_texts = run_chain(registry, &["names", "dial"]).await;
     assert_eq!(texts(&from_texts, 0), ["a", "b"]);
+}
+
+const CHOOSE: &str = r#"
+fn node() {
+    #{ kind: "choose", outputs: ["mode: Text"], params: [#{ name: "mode", value: "a", choices: ["a", "b"] }] }
+}
+fn run() { param("mode") }
+"#;
+
+#[tokio::test]
+async fn choice_parameters_only_take_their_choices() {
+    let dir = TempScripts::new(&[
+        ("choose.rhai", CHOOSE),
+        (
+            "other.rhai",
+            r#"fn node() { #{ kind: "other", outputs: ["x: Text"] } } fn run() { "c" }"#,
+        ),
+    ]);
+    let scripts = dir.load();
+    assert!(scripts.errors().is_empty(), "{:#?}", scripts.errors());
+    let registry = scripts.registry();
+    let choose = registry.get("choose").unwrap();
+    assert_eq!(choose.params()[0].choices, ["a", "b"]);
+
+    let mut chosen = registry.instantiate("choose").unwrap();
+    chosen
+        .params
+        .insert("mode".to_owned(), ParamValue::Text("b".to_owned()));
+    // Saved before the choices changed.
+    let mut stale = chosen.clone();
+    stale
+        .params
+        .insert("mode".to_owned(), ParamValue::Text("old".to_owned()));
+    let mut graph = Graph::default();
+    graph.nodes.insert(0, chosen);
+    graph.nodes.insert(1, stale);
+    graph.nodes.insert(2, registry.instantiate("choose").unwrap());
+    graph.nodes.insert(3, registry.instantiate("other").unwrap());
+    graph.wires.push(Wire {
+        from: Pin::new(3, 0),
+        to: Pin::new(2, choose.param_input(0)),
+    });
+
+    let results = execute(registry, &graph, &[0, 1, 2], |_, _| {}).await;
+    assert_eq!(texts(&results[&0], 0), ["b"]);
+    assert_eq!(texts(&results[&1], 0), ["a"]);
+    let error = format!("{:?}", results[&2]);
+    assert!(error.contains("is not one of"), "{error}");
 }

@@ -1,25 +1,28 @@
-// People search on paginebianche.it.
+// Search on paginebianche.it: people or businesses by name and location, or
+// whoever has a phone number or an address.
 //
-// If the site changes its HTML, update the CSS selectors in `parse_page`.
+// If the site changes its HTML, update the CSS selectors in `search/pagine.rhai`.
 
-const SITE = "https://www.paginebianche.it";
-// Safety net: the site stops at 8 pages of 25 results.
-const MAX_PAGES = 20;
-// Pause between page requests (ms), to be gentle with the site.
-const PAGE_DELAY = 300;
+import "search/pagine" as pagine;
 
 fn types() {
     [
         #{
             name: "Pagine Bianche result",
+            // `category` is empty for people.
             display: |r| {
-                let text = r.name + "\n\t" + r.address;
+                let text = r.name;
+                if (r.category ?? "") != "" {
+                    text += "\n\t" + r.category;
+                }
+                text += "\n\t" + r.address;
                 if !r.phones.is_empty() {
                     text += "\n\t" + r.phones.join(", ");
                 }
                 text
             },
             address: |r| r.address,
+            phones: |r| r.phones,
         },
     ]
 }
@@ -29,63 +32,45 @@ fn node() {
         kind: "pagine_bianche",
         title: "Pagine Bianche",
         category: "Search",
-        description: "Searches people by name and location on paginebianche.it, following the result pages (25 results each, 200 at most).",
-        inputs: ["name: Text", "location: Text"],
+        description: "Searches paginebianche.it, following the result pages (25 results each, 200 at most).\n\
+        \n\
+        `mode` sets what `query` is:\n\
+        - the name of people, searched in `location`;\n\
+        - the name of businesses and public bodies, searched in `location`;\n\
+        - a phone number;\n\
+        - an address.\n\
+        \n\
+        `location` is only used by name searches.",
+        inputs: ["query: Text", "location: Option<Text>"],
         outputs: ["results: [Pagine Bianche result]"],
-        params: [#{ name: "max_results", value: 200 }],
+        params: [
+            #{ name: "mode", value: "people", choices: ["people", "businesses", "phone", "address"] },
+            #{ name: "max_results", value: 200 },
+        ],
     }
 }
 
-fn run(name, location) {
-    let max_results = param("max_results");
-    if max_results < 0 {
-        max_results = 0;
-    }
-    let url = `${global::SITE}/persone?qs=${url_encode(name)}&dv=${url_encode(location)}`;
-    let results = [];
-
-    for page in 0..global::MAX_PAGES {
-        if url == () || results.len() >= max_results {
-            break;
-        }
-        if page > 0 {
-            sleep(global::PAGE_DELAY);
-        }
-        let parsed = parse_page(http_get(url));
-        if parsed.items.is_empty() {
-            break;
-        }
-        results += parsed.items;
-        url = if parsed.next == () { () } else { url_join(global::SITE, parsed.next) };
-    }
-
-    results.truncate(max_results);
+fn run(query, location) {
+    let url = search_url(param("mode"), query, location ?? "");
+    let results = pagine::search("https://www.paginebianche.it", url, param("max_results"));
     report(`${results.len()} results`);
     results
 }
 
-// The results of a page, and the URL of the next page (`()` on the last one).
-fn parse_page(html) {
-    let page = parse_html(html);
-    let items = [];
-    for item in page.select("div.search-itm") {
-        let result = #{
-            name: item.text(".search-itm__rag"),
-            address: item.text(".search-itm__adr"),
-            phones: item.texts(".search-itm__phone-item"),
-            url: item.attr(".search-itm__info a[href]", "href"),
-        };
-        if result.name != "" {
-            items.push(result);
-        }
+// The URL of the first result page.
+fn search_url(mode, query, location) {
+    query.trim();
+    location.trim();
+    if query == "" {
+        throw "nothing to search: `query` is empty";
     }
-
-    let next = page.attr("a.next-page-btn[data-pageurl]", "data-pageurl");
-    if next != () {
-        next.trim();
-        if next == "" {
-            next = ();
-        }
+    let query = url_encode(query);
+    let location = url_encode(location);
+    switch mode {
+        "people" => `/persone?qs=${query}&dv=${location}`,
+        "businesses" => `/aziende?qs=${query}&dv=${location}`,
+        "phone" => `/cerca-da-numero?qs=${query}`,
+        "address" => `/cerca-da-indirizzo?dv=${query}`,
+        _ => { throw "unknown mode `" + mode + "`"; }
     }
-    #{ items: items, next: next }
 }

@@ -235,8 +235,11 @@ impl NodeDeclaration {
 
 /// `#{ name: "max_results", value: 200, secret: false }`: `value` is the
 /// initial value (`default` is a reserved word), and its type is the type of
-/// the parameter.
+/// the parameter. Text parameters may list their allowed values in
+/// `choices: ["a", "b"]`, `value` being one of them.
 fn parse_param(declaration: Dynamic) -> Result<ParamSpec> {
+    static CHOICES: SliceTable<&'static str> = SliceTable::new();
+
     let mut fields = Fields::new(declaration, "parameters")?;
     let name = fields
         .string("name")?
@@ -250,6 +253,15 @@ fn parse_param(declaration: Dynamic) -> Result<ParamSpec> {
             .as_bool()
             .map_err(|ty| anyhow::anyhow!("`secret` must be a bool, not `{ty}`"))?,
     };
+    let choices = fields
+        .array("choices")?
+        .into_iter()
+        .map(|choice| {
+            choice
+                .into_string()
+                .map_err(|ty| anyhow::anyhow!("`choices` must be strings, not `{ty}`"))
+        })
+        .collect::<Result<Vec<_>>>()?;
     fields.finish()?;
 
     let default = if default.is_string() {
@@ -266,10 +278,29 @@ fn parse_param(declaration: Dynamic) -> Result<ParamSpec> {
             default.type_name()
         );
     };
+
+    if !choices.is_empty() {
+        let ParamDefault::Text(value) = default else {
+            bail!("parameter `{name}` has `choices`, so its value must be a string");
+        };
+        for (i, choice) in choices.iter().enumerate() {
+            ensure!(
+                !choices[..i].contains(choice),
+                "choice `{choice}` of `{name}` is listed twice"
+            );
+        }
+        ensure!(
+            choices.iter().any(|choice| choice == value),
+            "the value of `{name}` must be one of its `choices`, not `{value}`"
+        );
+    }
+    let choices = CHOICES.intern(choices.iter().map(|choice| intern(choice)).collect());
+
     Ok(ParamSpec {
         name: intern(&name),
         default,
         secret,
+        choices,
     })
 }
 

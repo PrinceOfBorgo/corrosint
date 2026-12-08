@@ -5,6 +5,7 @@ mod html;
 mod http;
 mod map;
 mod map_server;
+mod testing;
 
 pub(super) use html::clear_cache as clear_html_cache;
 
@@ -60,6 +61,7 @@ pub(super) fn engine(dir: &Path) -> Engine {
     html::register(&mut engine);
     http::register(&mut engine);
     map::register(&mut engine);
+    testing::register(&mut engine, dir);
 
     engine
         .register_fn("param", param)

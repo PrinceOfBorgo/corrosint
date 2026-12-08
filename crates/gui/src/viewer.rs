@@ -1362,7 +1362,7 @@ mod tests {
             outputs: vec![osint_core::graph::OutputPreview {
                 name: "results",
                 count: 20,
-                items: (0..20).map(|i| format!("ROSSI MARIO {i}")).collect(),
+                items: (0..20).map(|i| format!("ESEMPIO MARIO {i}")).collect(),
             }],
             reports: vec![],
         });

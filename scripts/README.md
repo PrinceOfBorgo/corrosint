@@ -114,6 +114,31 @@ when the value is produced. Type names must be unique across all scripts.
 Scripts can share code through libraries: for example, the Pagine Bianche and
 Pagine Gialle nodes parse their result pages with `search/pagine.rhai`.
 
+## Tests
+
+Any script, libraries included, can define `fn test()`. `cargo test` runs the
+tests of every script in this directory, and fails naming the script, the line
+and the values that differ. Scraper tests parse saved pages, so a change of the
+site's HTML shows up as a failing test once the saved page is updated:
+
+```rust
+fn test() {
+    let page = parse_page(read_file("search/fixtures/pagine_results.html"));
+    assert_eq(page.items.len(), 3);
+    assert_eq(page.items[0].name, "ROSSI MARIO");
+}
+```
+
+- Test helper functions such as `parse_page` or `search_url`, not `run`:
+  `param()` and `report()` only work while a node runs.
+- Don't use the network: tests must give the same result every time, without
+  depending on the sites.
+- Save pages (`.html`, `.json`, ...) in a `fixtures` folder next to the script,
+  and remove personal data you don't need from them. They must not end in
+  `.rhai`, or they would be loaded as scripts.
+- A record type's functions can be tested too:
+  `types()[0].display.call(#{ name: "..", .. })`.
+
 ## Items
 
 Values received through inputs that are not of a built-in type:
@@ -161,6 +186,14 @@ HTML documents and elements:
 | `node.attr(name)`                  | attribute value, or `()`                        |
 | `node.attr(css, name)`             | attribute of the first match, or `()`           |
 | `node.html()`, `node.inner_html()` | outer/inner HTML                                |
+
+For tests and data files:
+
+| Function                                                  | Description                                                                                                                                         |
+| --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `assert(condition)`, `assert(condition, message)`         | fails if `condition` is false                                                                                                                       |
+| `assert_eq(actual, expected)`, `assert_eq(a, e, message)` | fails if the values differ, showing both; arrays and maps are compared item by item, values of different types (e.g. `1` and `1.0`) are never equal |
+| `read_file(path)`                                         | text of a file, e.g. a saved page; `path` is relative to the scripts directory and cannot leave it (no `..`)                                        |
 
 ## Rhai pitfalls
 

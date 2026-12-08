@@ -65,3 +65,40 @@ fn parse_page(html) {
     }
     #{ items: items, next: next }
 }
+
+
+// Parsing of the saved pages in `search/fixtures`.
+fn test() {
+    let page = parse_page(read_file("search/fixtures/pagine_results.html"));
+    assert_eq(page.items.len(), 3);
+    assert_eq(page.next, (), "last page");
+
+    let person = page.items[0];
+    assert_eq(person.name, "ESEMPIO MARIO");
+    assert_eq(person.category, "");
+    assert_eq(person.address, "VIA DI PROVA, 1 - 00000 PAESE DI PROVA (XX)");
+    assert_eq(person.phones, ["000 0000001", "000 0000002"]);
+    assert_eq(person.url, "https://www.paginebianche.it/scheda/paese-di-prova/esempio-mario.abc");
+
+    let without_details = page.items[1];
+    assert_eq(without_details.name, "PROVA ANNA");
+    assert_eq(without_details.address, "");
+    assert_eq(without_details.phones, []);
+    assert_eq(without_details.url, ());
+
+    let business = page.items[2];
+    assert_eq(business.name, "Farmacia Esempio");
+    assert_eq(business.category, "Farmacie");
+    assert_eq(business.phones, ["000 0000003"]);
+
+    let page = parse_page(read_file("search/fixtures/pagine_next_page.html"));
+    assert_eq(page.items.len(), 1);
+    assert_eq(
+        url_join("https://www.paginebianche.it", page.next),
+        "https://www.paginebianche.it/persone?qs=esempio&dv=prova&p=2"
+    );
+
+    let empty = parse_page("<html><body><div class='footer'></div></body></html>");
+    assert_eq(empty.items, []);
+    assert_eq(empty.next, ());
+}

@@ -74,3 +74,27 @@ fn search_url(mode, query, location) {
         _ => { throw "unknown mode `" + mode + "`"; }
     }
 }
+
+// URL building and display of the results.
+fn test() {
+    assert_eq(
+        search_url("people", "esempio", "Paese di Prova (XX)"),
+        "/persone?qs=esempio&dv=Paese%20di%20Prova%20%28XX%29"
+    );
+    assert_eq(search_url("businesses", "esempio", ""), "/aziende?qs=esempio&dv=");
+    // The location only applies to name searches.
+    assert_eq(search_url("phone", " 000 0000003 ", "Roma"), "/cerca-da-numero?qs=000%200000003");
+    assert_eq(
+        search_url("address", "Via Inventata, 2", "Roma"),
+        "/cerca-da-indirizzo?dv=Via%20Inventata%2C%202"
+    );
+    let failed = false;
+    try { search_url("phone", " ", ""); } catch { failed = true; }
+    assert(failed, "an empty query is refused");
+
+    let display = types()[0].display;
+    let person = #{ name: "ESEMPIO MARIO", address: "VIA DI PROVA, 1", phones: ["000 0000001", "000 0000002"] };
+    assert_eq(display.call(person), "ESEMPIO MARIO\n\tVIA DI PROVA, 1\n\t000 0000001, 000 0000002");
+    let business = #{ name: "Farmacia Esempio", category: "Farmacie", address: "Via Inventata, 2", phones: [] };
+    assert_eq(display.call(business), "Farmacia Esempio\n\tFarmacie\n\tVia Inventata, 2");
+}

@@ -24,7 +24,7 @@ mod runner;
 #[cfg(test)]
 mod tests;
 
-pub use loader::{ScriptError, Scripts};
+pub use loader::{ScriptError, Scripts, TestResult};
 
 use std::path::PathBuf;
 

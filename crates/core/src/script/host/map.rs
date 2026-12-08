@@ -144,13 +144,13 @@ mod tests {
     #[test]
     fn map_page_contains_every_marker_with_escaped_labels() {
         let html = map_html(&[
-            marker(43.5718, 12.1408, "ROSSI MARIO\n\tVIA ROMA, 1"),
+            marker(45.125, 10.25, "ESEMPIO MARIO\n\tVIA DI PROVA, 1"),
             marker(43.6, 12.2, "</script><script>alert(1)</script>"),
         ])
         .unwrap();
 
-        assert!(html.contains(r#""lat":43.5718,"lng":12.1408"#));
-        assert!(html.contains(r#""label":"ROSSI MARIO\n\tVIA ROMA, 1""#));
+        assert!(html.contains(r#""lat":45.125,"lng":10.25"#));
+        assert!(html.contains(r#""label":"ESEMPIO MARIO\n\tVIA DI PROVA, 1""#));
         assert!(!html.contains("<script>alert"));
         assert!(html.contains(r"\u003c/script>\u003cscript>alert(1)"));
         assert!(!html.contains("__MARKERS__"));

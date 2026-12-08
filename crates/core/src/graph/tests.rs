@@ -229,12 +229,12 @@ fn dropped_wire_menus_find_matching_ports() {
 
 #[test]
 fn values_are_viewed_through_capabilities() {
-    let text = Value::new(String::from("Via Roma 1"));
+    let text = Value::new(String::from("Via di Prova 1"));
     let address = text.view::<dyn crate::Address>().unwrap();
-    assert_eq!(address.address(), "Via Roma 1");
-    assert_eq!(text.display().as_deref(), Some("Via Roma 1"));
+    assert_eq!(address.address(), "Via di Prova 1");
+    assert_eq!(text.display().as_deref(), Some("Via di Prova 1"));
     assert!(Value::new(Opaque).view::<dyn Display>().is_none());
-    assert_eq!(text.downcast::<String>().as_deref().map(String::as_str), Some("Via Roma 1"));
+    assert_eq!(text.downcast::<String>().as_deref().map(String::as_str), Some("Via di Prova 1"));
 }
 
 #[tokio::test]

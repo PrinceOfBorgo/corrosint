@@ -31,6 +31,20 @@ impl fmt::Display for ScriptError {
     }
 }
 
+/// Outcome of the `test()` function of a script.
+#[derive(Clone, Debug)]
+pub struct TestResult {
+    pub path: PathBuf,
+    /// The error message if the test failed.
+    pub result: Result<(), String>,
+}
+
+/// A script defining `fn test()`.
+struct ScriptTest {
+    path: PathBuf,
+    ast: Arc<AST>,
+}
+
 /// The node types defined by a scripts directory.
 pub struct Scripts {
     dir: PathBuf,
@@ -38,6 +52,8 @@ pub struct Scripts {
     errors: Vec<ScriptError>,
     /// Script defining each node kind.
     sources: HashMap<&'static str, PathBuf>,
+    engine: Arc<Engine>,
+    tests: Vec<ScriptTest>,
 }
 
 impl Scripts {
@@ -49,12 +65,16 @@ impl Scripts {
             registry,
             errors,
             sources,
+            engine,
+            tests,
         } = load(&dir);
         Self {
             dir,
             registry: Arc::new(registry),
             errors,
             sources,
+            engine,
+            tests,
         }
     }
 
@@ -65,6 +85,8 @@ impl Scripts {
             mut registry,
             errors,
             mut sources,
+            engine,
+            tests,
         } = load(&self.dir);
         let failed: HashSet<&PathBuf> = errors.iter().map(|error| &error.path).collect();
         for node_type in self.registry.iter() {
@@ -84,6 +106,8 @@ impl Scripts {
             registry: Arc::new(registry),
             errors,
             sources,
+            engine,
+            tests,
         }
     }
 
@@ -98,12 +122,42 @@ impl Scripts {
     pub fn errors(&self) -> &[ScriptError] {
         &self.errors
     }
+
+    /// Scripts defining `fn test()`, in path order. Scripts that do not
+    /// compile have none (their error is in [`Scripts::errors`]).
+    pub fn tests(&self) -> impl Iterator<Item = &Path> {
+        self.tests.iter().map(|test| test.path.as_path())
+    }
+
+    /// Runs the `test()` function of every script, one after the other.
+    ///
+    /// Blocks while tests run (they may e.g. `sleep`): call it from a
+    /// blocking thread in async code.
+    pub fn run_tests(&self) -> Vec<TestResult> {
+        self.tests
+            .iter()
+            .map(|test| {
+                let result = self
+                    .engine
+                    .call_fn::<Dynamic>(&mut Scope::new(), &test.ast, "test", ())
+                    .map(drop)
+                    .map_err(|error| error.to_string());
+                host::clear_html_cache();
+                TestResult {
+                    path: test.path.clone(),
+                    result,
+                }
+            })
+            .collect()
+    }
 }
 
 pub(super) struct Loaded {
     pub(super) registry: Registry,
     pub(super) errors: Vec<ScriptError>,
     sources: HashMap<&'static str, PathBuf>,
+    engine: Arc<Engine>,
+    tests: Vec<ScriptTest>,
 }
 
 /// Every script is compiled first, then the types of all scripts are
@@ -131,6 +185,14 @@ pub(super) fn load(dir: &Path) -> Loaded {
             Err(e) => error(&path, e),
         }
     }
+    let tests = scripts
+        .iter()
+        .filter(|(_, ast)| defines(ast, "test", 0))
+        .map(|(path, ast)| ScriptTest {
+            path: path.clone(),
+            ast: Arc::clone(ast),
+        })
+        .collect();
 
     let mut types = Types::new();
     let mut failed = HashSet::new();
@@ -169,6 +231,8 @@ pub(super) fn load(dir: &Path) -> Loaded {
         registry,
         errors,
         sources,
+        engine,
+        tests,
     }
 }
 

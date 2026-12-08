@@ -59,3 +59,22 @@ fn search_url(what, location) {
     }
     url
 }
+
+// URL building and display of the results.
+fn test() {
+    assert_eq(search_url("esempio", "Paese di Prova (XX)"), "/ricerca/esempio/Paese%20di%20Prova%20%28XX%29");
+    assert_eq(search_url(" pizzeria ", " "), "/ricerca/pizzeria");
+    let failed = false;
+    try { search_url("", "Roma"); } catch { failed = true; }
+    assert(failed, "an empty search is refused");
+
+    // The site serves its next page URLs with raw spaces.
+    assert_eq(
+        url_join("https://www.paginegialle.it", "/ricerca/esempio/Paese di Prova (XX)/p-2"),
+        "https://www.paginegialle.it/ricerca/esempio/Paese%20di%20Prova%20(XX)/p-2"
+    );
+
+    let display = types()[0].display;
+    let business = #{ name: "Pizzeria Esempio", category: "Pizzerie", address: "Via di Prova, 1", phones: ["000 0000004"] };
+    assert_eq(display.call(business), "Pizzeria Esempio\n\tPizzerie\n\tVia di Prova, 1\n\t000 0000004");
+}

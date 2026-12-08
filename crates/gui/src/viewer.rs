@@ -16,7 +16,7 @@ use {
         InPin, InPinId, NodeId, OutPin, OutPinId,
         ui::{AnyPins, PinPlacement, PinWireInfo, SnarlPin, SnarlStyle, SnarlViewer},
     },
-    osint_core::graph::{
+    corrosint_core::graph::{
         Cardinality, ItemType, NodeEvent, NodeType, ParamDefault, ParamMap, ParamSpec, ParamValue,
         PortType, Registry, TypeChecker, TypeInfo, compatible_input, compatible_output,
     },
@@ -36,7 +36,7 @@ const DEFAULT_TEXT_WIDTH: f32 = 160.0;
 
 /// Pin with a small arrow: a circle for single values, a square for lists.
 /// Filled when connected.
-pub struct OsintPin {
+pub struct CorrosintPin {
     is_input: bool,
     filled: bool,
     many: bool,
@@ -45,7 +45,7 @@ pub struct OsintPin {
     rail: Option<RangeInclusive<f32>>,
 }
 
-impl SnarlPin for OsintPin {
+impl SnarlPin for CorrosintPin {
     fn draw(
         self,
         snarl_style: &SnarlStyle,
@@ -105,7 +105,7 @@ impl SnarlPin for OsintPin {
     }
 }
 
-pub struct OsintViewer<'a> {
+pub struct CorrosintViewer<'a> {
     pub registry: &'a Registry,
     pub style: &'a GuiStyle,
     pub snarl_style: &'a SnarlStyle,
@@ -254,7 +254,7 @@ impl ViewState {
         self.scale = exact.scaling;
     }
 }
-impl<'a> OsintViewer<'a> {
+impl<'a> CorrosintViewer<'a> {
     pub fn new(
         registry: &'a Registry,
         style: &'a GuiStyle,
@@ -365,8 +365,8 @@ impl<'a> OsintViewer<'a> {
         connected: bool,
         port: Option<PortType>,
         color: Color32,
-    ) -> OsintPin {
-        OsintPin {
+    ) -> CorrosintPin {
+        CorrosintPin {
             is_input,
             filled: connected,
             many: port.is_some_and(|p| p.cardinality == Cardinality::Many),
@@ -567,7 +567,7 @@ fn param_editor(ui: &mut Ui, spec: &ParamSpec, params: &mut ParamMap, resized: b
     }
 }
 
-impl SnarlViewer<GuiNode> for OsintViewer<'_> {
+impl SnarlViewer<GuiNode> for CorrosintViewer<'_> {
     fn current_transform(&mut self, to_global: &mut TSTransform, snarl: &mut GuiSnarl) {
         #[cfg(test)]
         self.view.fields.clear();
@@ -804,7 +804,7 @@ impl SnarlViewer<GuiNode> for OsintViewer<'_> {
             ui.weak("+")
                 .on_hover_text(format!("Connect here to add to `{}`", port.name));
         }
-        OsintPin {
+        CorrosintPin {
             rail,
             ..self.pin(true, connected, Some(port.ty), color)
         }
@@ -1261,7 +1261,7 @@ mod tests {
                 ..
             } = self;
             let mut output = ctx.run_ui(input, |ui| {
-                let mut viewer = OsintViewer::new(registry, style, snarl_style, view);
+                let mut viewer = CorrosintViewer::new(registry, style, snarl_style, view);
                 snarl.show(&mut viewer, snarl_style, Id::new("snarl"), ui);
             });
             output.textures_delta.clear();
@@ -1359,7 +1359,7 @@ mod tests {
     fn results_node(h: &mut Harness, zoom_out_steps: usize) -> NodeId {
         let mut node = GuiNode::new(h.registry.get("pagine_bianche").unwrap());
         node.status = Some(NodeEvent::Finished {
-            outputs: vec![osint_core::graph::OutputPreview {
+            outputs: vec![corrosint_core::graph::OutputPreview {
                 name: "results",
                 count: 20,
                 items: (0..20).map(|i| format!("ESEMPIO MARIO {i}")).collect(),

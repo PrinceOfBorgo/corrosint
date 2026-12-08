@@ -3,11 +3,11 @@ use {
         example::example_graph,
         graph::{GuiSnarl, prune, snapshot},
         style::GuiStyle,
-        viewer::{OsintViewer, ViewRequest, ViewState},
+        viewer::{CorrosintViewer, ViewRequest, ViewState},
     },
     eframe::{App, CreationContext},
     egui_snarl::{NodeId, Snarl, ui::SnarlStyle},
-    osint_core::{
+    corrosint_core::{
         graph::{Graph, NodeEvent, Registry, execute},
         script::{self, Scripts},
     },
@@ -34,7 +34,7 @@ fn example_or_empty(registry: &Registry) -> GuiSnarl {
     })
 }
 
-pub struct OsintApp {
+pub struct CorrosintApp {
     scripts: Scripts,
     snarl: GuiSnarl,
     snarl_style: SnarlStyle,
@@ -45,7 +45,7 @@ pub struct OsintApp {
     events_rx: Receiver<RunEvent>,
 }
 
-impl OsintApp {
+impl CorrosintApp {
     pub fn new(cx: &CreationContext) -> Self {
         egui_extras::install_image_loaders(&cx.egui_ctx);
 
@@ -65,7 +65,7 @@ impl OsintApp {
         let mut view = ViewState::default();
         view.request = Some(ViewRequest::ActualSizeCentered);
 
-        OsintApp {
+        CorrosintApp {
             scripts,
             snarl,
             snarl_style: load(cx, SNARL_STYLE_KEY).unwrap_or_else(SnarlStyle::new),
@@ -152,7 +152,7 @@ impl OsintApp {
     /// Returns whether a reload was requested.
     fn scripts_ui(&self, ui: &mut egui::Ui) -> bool {
         ui.label(egui::RichText::new(self.scripts.dir().display().to_string()).monospace())
-            .on_hover_text("Set OSINT_SCRIPTS to use another directory");
+            .on_hover_text("Set CORROSINT_SCRIPTS to use another directory");
         ui.label(format!("{} node types", self.scripts.registry().iter().count()));
         let reload = ui
             .button("⟳ Reload scripts")
@@ -198,7 +198,7 @@ fn clear_stale_results(before: &Graph<NodeId>, snarl: &mut GuiSnarl) {
     }
 }
 
-impl App for OsintApp {
+impl App for CorrosintApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.apply_events();
         let graph_before = snapshot(&self.snarl);
@@ -280,7 +280,7 @@ impl App for OsintApp {
             self.view.pixels_per_point = ui.ctx().pixels_per_point();
             self.view.viewport = ui.max_rect();
             let mut viewer =
-                OsintViewer::new(self.scripts.registry(), &self.style, &self.snarl_style, &mut self.view);
+                CorrosintViewer::new(self.scripts.registry(), &self.style, &self.snarl_style, &mut self.view);
             self.snarl
                 .show(&mut viewer, &self.snarl_style, egui::Id::new("snarl"), ui);
             run_requests = std::mem::take(&mut viewer.run_requests);

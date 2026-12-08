@@ -27,7 +27,7 @@ pub(super) fn serve(html: String) -> io::Result<String> {
     let url = format!("http://{}{path}", listener.local_addr()?);
 
     thread::Builder::new()
-        .name("osint-map-server".into())
+        .name("corrosint-map-server".into())
         .spawn(move || run(listener, &path, html.as_bytes(), IDLE_TIMEOUT))?;
     Ok(url)
 }

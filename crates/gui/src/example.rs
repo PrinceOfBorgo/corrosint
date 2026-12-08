@@ -5,7 +5,7 @@ use {
     anyhow::{ensure, Context as _, Result},
     egui::pos2,
     egui_snarl::{InPinId, NodeId, OutPinId, Snarl},
-    osint_core::graph::{ParamValue, Registry},
+    corrosint_core::graph::{ParamValue, Registry},
 };
 
 /// People search on Pagine Bianche, geocoded and plotted, plus the cities
@@ -121,7 +121,7 @@ mod tests {
     use {
         super::*,
         crate::graph::{SnarlGraph, bundled_registry},
-        osint_core::graph::TypeChecker,
+        corrosint_core::graph::TypeChecker,
     };
 
     #[test]

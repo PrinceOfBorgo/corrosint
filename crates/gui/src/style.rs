@@ -6,7 +6,7 @@ use {
         Color32, Ui,
         ecolor::{Hsva, linear_f32_from_gamma_u8},
     },
-    osint_core::graph::{ItemType, Registry},
+    corrosint_core::graph::{ItemType, Registry},
     serde::{Deserialize, Serialize},
     std::collections::{BTreeMap, BTreeSet},
 };

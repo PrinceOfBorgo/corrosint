@@ -1,11 +1,11 @@
 [package]
-name = "osint-gui"
+name = "corrosint-gui"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
 
 [dependencies]
-osint-core = { path = "../core" }
+corrosint-core = { path = "../core" }
 
 anyhow = { workspace = true }
 tokio = { workspace = true }

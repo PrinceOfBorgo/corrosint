@@ -33,12 +33,12 @@ type ScriptResult<T> = Result<T, Box<rhai::EvalAltResult>>;
 
 const DIR_NAME: &str = "scripts";
 
-/// Where the scripts are: `OSINT_SCRIPTS` if set, otherwise the first
+/// Where the scripts are: `CORROSINT_SCRIPTS` if set, otherwise the first
 /// `scripts` directory found in the current directory, next to the executable
 /// or in one of its parents (which finds the repository's scripts when
 /// running from `target/`).
 pub fn default_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("OSINT_SCRIPTS") {
+    if let Some(dir) = std::env::var_os("CORROSINT_SCRIPTS") {
         return dir.into();
     }
     let exe_dirs: Vec<PathBuf> = std::env::current_exe()

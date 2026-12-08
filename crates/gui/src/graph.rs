@@ -7,7 +7,7 @@
 
 use {
     egui_snarl::{InPinId, NodeId, OutPinId, Snarl},
-    osint_core::graph::{
+    corrosint_core::graph::{
         Cardinality, Graph, GraphView, NodeEvent, NodeInstance, NodeType, Pin, Registry,
         TypeChecker, Wire,
     },
@@ -296,7 +296,7 @@ fn set_port_sources(
 #[cfg(test)]
 pub fn bundled_registry() -> std::sync::Arc<Registry> {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts");
-    let scripts = osint_core::script::Scripts::load(dir);
+    let scripts = corrosint_core::script::Scripts::load(dir);
     assert!(scripts.errors().is_empty(), "{:#?}", scripts.errors());
     std::sync::Arc::clone(scripts.registry())
 }

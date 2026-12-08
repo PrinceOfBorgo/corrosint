@@ -1,4 +1,4 @@
-use app::OsintApp;
+use app::CorrosintApp;
 
 mod app;
 mod example;
@@ -15,8 +15,8 @@ fn main() -> eframe::Result<()> {
     };
 
     eframe::run_native(
-        "OSINT",
+        "Corrosint",
         native_options,
-        Box::new(|cx| Ok(Box::new(OsintApp::new(cx)))),
+        Box::new(|cx| Ok(Box::new(CorrosintApp::new(cx)))),
     )
 }

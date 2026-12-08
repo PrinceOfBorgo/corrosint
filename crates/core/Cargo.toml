@@ -1,5 +1,5 @@
 [package]
-name = "osint-core"
+name = "corrosint-core"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true

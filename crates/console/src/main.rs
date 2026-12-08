@@ -3,7 +3,7 @@
 
 use {
     anyhow::{Context as _, Result},
-    osint_core::{
+    corrosint_core::{
         graph::{Graph, NodeEvent, ParamValue, Pin, Registry, Wire, execute},
         script::{self, Scripts},
     },

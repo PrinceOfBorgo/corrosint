@@ -805,6 +805,49 @@ dependencies = [
 ]
 
 [[package]]
+name = "corrosint-console"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "corrosint-core",
+ "tokio",
+]
+
+[[package]]
+name = "corrosint-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ego-tree",
+ "reqwest",
+ "rhai",
+ "scraper",
+ "serde",
+ "serde_json",
+ "tokio",
+ "urlencoding",
+ "webbrowser",
+]
+
+[[package]]
+name = "corrosint-gui"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "corrosint-core",
+ "eframe",
+ "egui",
+ "egui-probe",
+ "egui-snarl",
+ "egui_commonmark",
+ "egui_extras",
+ "serde",
+ "serde_json",
+ "syn 3.0.10",
+ "tokio",
+]
+
+[[package]]
 name = "cpufeatures"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2913,49 +2956,6 @@ checksum = "9aa2b01e1d916879f73a53d01d1d6cee68adbb31d6d9177a8cfce093cced1d50"
 dependencies = [
  "futures-core",
  "pin-project-lite",
-]
-
-[[package]]
-name = "osint-console"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "osint-core",
- "tokio",
-]
-
-[[package]]
-name = "osint-core"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "ego-tree",
- "reqwest",
- "rhai",
- "scraper",
- "serde",
- "serde_json",
- "tokio",
- "urlencoding",
- "webbrowser",
-]
-
-[[package]]
-name = "osint-gui"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "eframe",
- "egui",
- "egui-probe",
- "egui-snarl",
- "egui_commonmark",
- "egui_extras",
- "osint-core",
- "serde",
- "serde_json",
- "syn 3.0.10",
- "tokio",
 ]
 
 [[package]]

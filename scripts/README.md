@@ -7,7 +7,7 @@ the changes.
 
 - Scripts are loaded recursively, in path order, which is also the order of
   the node menus. Subdirectories are only used for organization.
-- The directory is found through `OSINT_SCRIPTS`, otherwise `scripts/` in the
+- The directory is found through `CORROSINT_SCRIPTS`, otherwise `scripts/` in the
   current directory, next to the executable, or in one of its parents.
 - Load errors appear in the GUI's *Scripts* panel and on stderr. A script that
   breaks on reload keeps its last working version.

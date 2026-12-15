@@ -1,0 +1,23 @@
+{
+  "results": [
+    {
+      "formatted_address": "Via di Prova, 1, 00000 Paese di Prova XX, Italia",
+      "geometry": {
+        "location": { "lat": 45.125, "lng": 10.25 },
+        "location_type": "ROOFTOP"
+      },
+      "place_id": "test-geocode-1",
+      "types": ["street_address"]
+    },
+    {
+      "formatted_address": "00000 Paese di Prova XX, Italia",
+      "geometry": {
+        "location": { "lat": 45.0, "lng": 10.0 },
+        "location_type": "APPROXIMATE"
+      },
+      "place_id": "test-geocode-2",
+      "types": ["locality", "political"]
+    }
+  ],
+  "status": "OK"
+}

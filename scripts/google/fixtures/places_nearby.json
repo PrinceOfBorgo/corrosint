@@ -1,0 +1,17 @@
+{
+  "places": [
+    {
+      "id": "test-place-1",
+      "displayName": { "text": "Paese di Prova", "languageCode": "it" },
+      "location": { "latitude": 45.05, "longitude": 10.05 },
+      "viewport": {
+        "low": { "latitude": 45.0, "longitude": 10.0 },
+        "high": { "latitude": 45.1, "longitude": 10.1 }
+      }
+    },
+    {
+      "id": "test-place-2",
+      "displayName": { "text": "Frazione di Prova", "languageCode": "it" }
+    }
+  ]
+}

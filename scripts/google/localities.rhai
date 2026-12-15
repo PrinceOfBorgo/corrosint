@@ -189,3 +189,77 @@ fn distance_km(a, b) {
     let h = (d_lat / 2.0).sin() ** 2 + (a.lat * to_rad).cos() * (b.lat * to_rad).cos() * (d_lng / 2.0).sin() ** 2;
     2.0 * 6371.0 * h.sqrt().asin()
 }
+
+// Whether `a` and `b` differ by at most `tolerance`.
+fn close_to(a, b, tolerance) {
+    (a - b).abs() <= tolerance
+}
+
+fn test() {
+    // Distances: a degree of latitude is about 111.2 km, a degree of
+    // longitude shrinks with the cosine of the latitude.
+    let point = #{ lat: 45.0, lng: 10.0 };
+    assert_eq(distance_km(point, point), 0.0);
+    let north = #{ lat: 46.0, lng: 10.0 };
+    assert(close_to(distance_km(point, north), 111.195, 0.01));
+    assert(close_to(distance_km(north, point), distance_km(point, north), 1e-9), "symmetric");
+    let equator = #{ lat: 0.0, lng: 0.0 };
+    assert(close_to(distance_km(equator, #{ lat: 0.0, lng: 1.0 }), 111.195, 0.01));
+    assert(close_to(distance_km(point, #{ lat: 45.0, lng: 11.0 }), 78.63, 0.05));
+
+    // Places as returned by the API.
+    let places = parse_json(read_file("google/fixtures/places_nearby.json")).places;
+    let town = to_locality(places[0]);
+    assert_eq(town.name, "Paese di Prova");
+    assert_eq(town.place_id, "test-place-1");
+    assert_eq(town.position, #{ lat: 45.05, lng: 10.05 });
+    // 0.1° of latitude (11.13 km) by 0.1° of longitude at 45° (7.87 km).
+    assert(close_to(town.size, 87.62, 0.05), `size ${town.size}`);
+    let hamlet = to_locality(places[1]);
+    assert_eq(hamlet.name, "Frazione di Prova");
+    assert_eq(hamlet.position, ());
+    assert_eq(hamlet.size, 0.0);
+
+    // The circles covering the part of a search beyond its farthest result
+    // cover all of it.
+    let circle = #{ lat: 45.0, lng: 10.0, radius: 10.0 };
+    let children = uncovered(circle, 4.0, circle, 0.0, 10.0);
+    assert(!children.is_empty());
+    for child in children {
+        assert_eq(child.radius, 4.0);
+        let offset = distance_km(circle, child);
+        assert(offset + child.radius > 4.0 && offset - child.radius < 10.0, "each circle reaches the uncovered part");
+    }
+    let km_per_lng = 111.32 * (45.0 * PI() / 180.0).cos();
+    for distance in [4.5, 7.0, 9.9] {
+        for step in 0..24 {
+            let angle = step.to_float() * PI() / 12.0;
+            let target = #{ lat: 45.0 + distance * angle.sin() / 111.32, lng: 10.0 + distance * angle.cos() / km_per_lng };
+            assert(
+                children.some(|child| distance_km(target, child) <= child.radius * 1.01),
+                `${target} (${distance} km from the center) is not covered`
+            );
+        }
+    }
+
+    // Circle sizes stay between 1/8 and 1/2 of the parent.
+    assert(uncovered(circle, 0.0, circle, 0.0, 10.0).all(|child| child.radius == 1.25));
+    assert(uncovered(circle, 9.0, circle, 0.0, 10.0).all(|child| child.radius == 5.0));
+    // Circles inside the minimum radius are not searched.
+    let all = uncovered(circle, 1.0, circle, 0.0, 10.0);
+    let ring = uncovered(circle, 1.0, circle, 8.0, 10.0);
+    assert(!ring.is_empty());
+    assert(ring.all(|child| distance_km(circle, child) + child.radius > 8.0));
+    assert(ring.len() < all.len(), "the circles inside 8 km are dropped");
+
+    // The next circle is the largest one, then the farthest from those
+    // already searched.
+    let small = #{ lat: 45.0, lng: 10.0, radius: 1.0 };
+    let large = #{ lat: 45.0, lng: 10.1, radius: 2.0 };
+    assert_eq(next_circle([small, large], []), 1);
+    let near = #{ lat: 45.0, lng: 10.01, radius: 1.0 };
+    let far = #{ lat: 45.5, lng: 10.0, radius: 1.0 };
+    let searched = [#{ lat: 45.0, lng: 10.0, radius: 5.0 }];
+    assert_eq(next_circle([near, far], searched), 1);
+    assert_eq(next_circle([far, near], searched), 0);
+}

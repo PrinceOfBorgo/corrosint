@@ -85,6 +85,7 @@ fn bundled_scripts_load_without_errors() {
         [
             "address_locator",
             "bool",
+            "filter",
             "float",
             "google_client",
             "integer",
@@ -387,6 +388,12 @@ fn bundled_script_tests_pass() {
         .map(|test| test.path.strip_prefix(scripts.dir()).unwrap().to_owned())
         .collect();
     for script in [
+        "flow/filter.rhai",
+        "flow/select.rhai",
+        "google/address_locator.rhai",
+        "google/google.rhai",
+        "google/localities.rhai",
+        "output/web_search.rhai",
         "search/pagine.rhai",
         "search/pagine_bianche.rhai",
         "search/pagine_gialle.rhai",
